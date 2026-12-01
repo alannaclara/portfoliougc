@@ -1,1042 +1,818 @@
 /* =========================================================
-   ABA ROTEIRO
-   Escreve o roteiro uma vez, gera para várias marcas, e manda
-   um link de aprovação para a marca ver. O painel avisa quando ela abriu.
+   ABA ROTEIRO (formato da Aula 7 da Lara)
+   Cada link é um pacote com vários roteiros. Você monta aqui:
+   ganchos para a marca escolher, as partes do roteiro (fala,
+   cena, ângulo, texto na tela), referências e o que pode e não
+   pode falar. A marca abre aprovacao.html, escolhe o gancho com
+   um toque, comenta em qualquer trecho e aprova no fim de cada
+   roteiro. Tudo o que ela faz aparece aqui do lado e chega no
+   seu e-mail.
    ========================================================= */
 (function () {
   "use strict";
   const P = window.Painel;
 
-  const STATUS = [
-    ["Rascunho", "cinza"],
-    ["Aprovação", "amarelo"],
-    ["Ajuste", "pessego"],
-    ["Aprovado", "verde"],
-    ["Finalizado", "escuro"]
-  ];
-  const corStatus = (s) => (STATUS.find((x) => x[0] === s) || [0, "cinza"])[1];
-
-  const CATEGORIAS = ["Conteúdo para o meu perfil", "Conteúdo UGC", "Publicidade"];
-  const FORMATOS = ["Reels", "Collab", "Carrossel", "TikTok", "Anúncio"];
-  const FONTES = [
-    ["", "Fonte do painel"],
-    ["Plus Jakarta Sans, sans-serif", "Plus Jakarta Sans"],
-    ["Georgia, serif", "Georgia"],
-    ["Arial, Helvetica, sans-serif", "Arial"],
-    ["Verdana, sans-serif", "Verdana"],
-    ["Courier New, monospace", "Courier New"]
-  ];
-  const TAMANHOS = [["", "Tamanho"], ["2", "Pequeno"], ["3", "Normal"], ["4", "Médio"], ["5", "Grande"], ["6", "Enorme"]];
+  const TABELA = "aprovacoes";
+  const RESPOSTAS = "aprovacao_respostas";
+  const STATUS = [["Rascunho", "cinza"], ["Enviado", "ciano"], ["Ajustes", "pessego"], ["Aprovado", "verde"], ["Gravado", "lilas"], ["Postado", "escuro"]];
+  const corStatus = (s) => (STATUS.find((x) => x[0] === s) || [s, "cinza"])[1];
+  const ETAPAS = ["Identificação", "Solução", "Prova", "Fechamento"];
+  const FORMATOS = ["Vídeo UGC", "Reels", "TikTok", "Anúncio", "Stories", "Collab", "Carrossel"];
+  const ONDE = ["Perfil da marca", "Anúncio (tráfego pago)", "Collab no meu perfil", "TikTok da marca", "Site da marca"];
+  const LINGUAS = [["pt", "Português"], ["en", "Inglês"], ["es", "Espanhol"]];
+  const INSTRUCAO = {
+    pt: "Escolha uma opção pra cada vídeo. Toque em qualquer texto pra sugerir uma mudança ou comentar. Quando estiver tudo certo, aprove no fim de cada roteiro.",
+    en: "Pick one option for each video. Tap any text to suggest a change or leave a comment. When everything looks good, approve at the end of each script.",
+    es: "Elige una opción para cada video. Toca cualquier texto para sugerir un cambio o comentar. Cuando todo esté bien, aprueba al final de cada guion."
+  };
+  // O que dá para gravar no banco. Token, contadores e datas ficam de fora.
+  const CAMPOS = ["marca", "produto", "titulo", "status", "campanha_id", "logo_url", "cor", "cor_ativa", "textos", "referencias",
+    "roteiros", "ritmo", "gancho_extra", "gancho_preco", "notas"];
 
   let secao = null;
-  let roteiros = [];
+  let pacotes = [];
+  let respostas = [];
   let campanhas = [];
   let marcasBase = [];
-  let comentarios = [];
   let busca = "";
   let filtro = "todos";
-  let atual = null;      // o roteiro aberto na janela
-  let moodboard = [];    // [{url, caminho, x, y, z, link}]
-  let fotoEscolhida = -1;
-  let tokenNovo = "";    // o código do link de um roteiro que ainda não foi salvo
+  let atual = null;          // o pacote aberto no editor (cópia)
+  let sujo = false;
+  let lingua = "pt";         // em que língua você está escrevendo os textos que mudam de língua
+  const abertos = new Set(); // roteiros abertos no editor
 
-  // Código embaralhado do link. 32 caracteres sorteados, impossível de adivinhar.
-  function gerarToken() {
-    const bytes = new Uint8Array(16);
-    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
-    else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-    return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+  /* ---------- Ajudantes ---------- */
+  const erroDaTabela = (e) => P.explicarErro(e, TABELA).replace(/banco\.sql/g, "aprovacao.sql");
+  const novoId = () => "r" + [...crypto.getRandomValues(new Uint8Array(5))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const endereco = (o) => location.origin + location.pathname.replace(/admin\/?(index\.html)?$/, "") + "aprovacao.html?t=" + o.token;
+  const paginaDaMarca = (o) => "../aprovacao.html?t=" + encodeURIComponent(o.token);
+  const lista = (v) => (Array.isArray(v) ? v : []);
+  const traduzivel = (v) => (v && typeof v === "object" ? { pt: v.pt || "", en: v.en || "", es: v.es || "" } : { pt: String(v || ""), en: "", es: "" });
+  const palavras = (t) => String(t || "").trim().split(/\s+/).filter(Boolean).length;
+  const segundos = (t, ritmo) => (palavras(t) ? Math.max(1, Math.round(palavras(t) / (P.num(ritmo) || 2.75))) : 0);
+
+  function quandoFoi(iso) {
+    const d = iso ? new Date(iso) : null;
+    if (!d || isNaN(d)) return "";
+    const seg = Math.round((Date.now() - d.getTime()) / 1000);
+    if (seg < 3600) return seg < 120 ? "agora mesmo" : `há ${Math.round(seg / 60)} min`;
+    if (seg < 86400) return `há ${P.plural(Math.round(seg / 3600), "hora", "horas")}`;
+    const dias = Math.round(seg / 86400);
+    if (dias === 1) return "ontem";
+    return dias < 30 ? `há ${dias} dias` : d.toLocaleDateString("pt-BR");
+  }
+  const dataHora = (iso) => new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+
+  const roteiroVazio = () => ({
+    id: novoId(), titulo: "", formato: "Vídeo UGC", duracao: "", onde: "",
+    observacao: traduzivel(""), observacoes: traduzivel(""),
+    ganchos: [{ fala: "", tela: "" }, { fala: "", tela: "" }],
+    partes: ETAPAS.map((etapa) => ({ etapa, fala: "", cena: "", angulo: "", tela: "", obrigatoria: false }))
+  });
+
+  // Tudo que vem do banco passa por aqui, para o editor nunca quebrar com campo faltando
+  function arrumar(o) {
+    const x = { marca: "", produto: "", titulo: "", status: "Rascunho", campanha_id: null, logo_url: "", cor: "#a7ebf2", cor_ativa: false,
+      ritmo: 2.75, gancho_extra: true, gancho_preco: 50, notas: "", ...o };
+    const tx = x.textos && typeof x.textos === "object" ? x.textos : {};
+    x.textos = { instrucao: traduzivel(tx.instrucao), pode: traduzivel(tx.pode), nao_pode: traduzivel(tx.nao_pode) };
+    x.referencias = lista(o.referencias).map((r) => ({ tipo: "link", url: "", caminho: "", ...r, titulo: traduzivel(r.titulo) }));
+    x.roteiros = lista(o.roteiros).map((r) => ({
+      ...roteiroVazio(), ...r, id: r.id || novoId(),
+      observacao: traduzivel(r.observacao), observacoes: traduzivel(r.observacoes),
+      ganchos: lista(r.ganchos).map((g) => ({ fala: "", tela: "", ...g })),
+      partes: lista(r.partes).map((p) => ({ etapa: "", fala: "", cena: "", angulo: "", tela: "", obrigatoria: false, ...p }))
+    }));
+    return x;
   }
 
-  const enderecoPublico = () => location.href.replace(/admin\/[^/]*$/, "") + "roteiro.html";
+  /* ---------- O que a marca fez, a partir das respostas ---------- */
+  const respostasDe = (pid) => respostas.filter((r) => r.aprovacao_id === pid);
+  const aprovadoDe = (pid, rid) => respostasDe(pid).find((r) => r.roteiro_id === rid && r.tipo === "aprovou") || null;
+  const ganchoDe = (pid, rid) => respostasDe(pid).filter((r) => r.roteiro_id === rid && r.tipo === "gancho").sort((a, b) => (a.criado_em > b.criado_em ? 1 : -1)).pop() || null;
+  const naoLidas = (pid) => respostasDe(pid).filter((r) => !r.lido && r.tipo !== "resposta" && r.tipo !== "abriu").length;
 
-  /* =========================================================
-     LIMPAR O HTML
-     O roteiro vira uma página que a marca abre. Antes de guardar e
-     antes de mostrar, tiro tudo que não for formatação de texto.
-     ========================================================= */
-  const TAGS_OK = ["B", "STRONG", "I", "EM", "U", "S", "STRIKE", "SPAN", "DIV", "P", "BR", "UL", "OL", "LI", "A", "FONT", "H1", "H2", "H3", "BLOCKQUOTE"];
-  const ESTILOS_OK = ["color", "background-color", "font-weight", "font-style", "text-decoration", "text-align", "font-family", "font-size"];
-
-  function limparHtml(sujo) {
-    const caixa = document.createElement("div");
-    caixa.innerHTML = String(sujo || "");
-    const revisar = (no) => {
-      Array.from(no.children).forEach((filho) => {
-        if (!TAGS_OK.includes(filho.tagName)) {
-          const texto = document.createTextNode(filho.textContent || "");
-          filho.replaceWith(texto);
-          return;
-        }
-        Array.from(filho.attributes).forEach((atributo) => {
-          const nome = atributo.name.toLowerCase();
-          if (nome === "style") {
-            const limpo = atributo.value.split(";").map((p) => p.trim()).filter((p) => {
-              const prop = p.split(":")[0].trim().toLowerCase();
-              return ESTILOS_OK.includes(prop) && !/url\s*\(|expression|javascript:/i.test(p);
-            }).join("; ");
-            if (limpo) filho.setAttribute("style", limpo); else filho.removeAttribute("style");
-            return;
-          }
-          if (filho.tagName === "A" && nome === "href") {
-            if (!/^(https?:|mailto:)/i.test(atributo.value.trim())) filho.removeAttribute("href");
-            else { filho.setAttribute("target", "_blank"); filho.setAttribute("rel", "noopener noreferrer"); }
-            return;
-          }
-          if (filho.tagName === "FONT" && (nome === "size" || nome === "color" || nome === "face")) return;
-          if (nome === "target" || nome === "rel") return;
-          filho.removeAttribute(atributo.name);
-        });
-        revisar(filho);
-      });
-    };
-    revisar(caixa);
-    return caixa.innerHTML;
-  }
-
-  // Troca {{marca}} e {{nome}} pelo nome da marca do roteiro
-  function personalizar(texto, marca) {
-    const completo = String(marca || "").trim();
-    const primeiro = completo.split(/\s+/)[0] || completo;
-    return String(texto || "")
-      .replace(/\{\{\s*marca\s*\}\}/gi, completo)
-      .replace(/\{\{\s*nome\s*\}\}/gi, primeiro);
-  }
-
-  /* =========================================================
-     CORES (o seletor da imagem de referência)
-     ========================================================= */
-  function hexParaRgb(hex) {
-    const h = String(hex || "").replace("#", "").trim();
-    const c = h.length === 3 ? h.split("").map((x) => x + x).join("") : h;
-    if (!/^[0-9a-f]{6}$/i.test(c)) return null;
-    return [parseInt(c.slice(0, 2), 16), parseInt(c.slice(2, 4), 16), parseInt(c.slice(4, 6), 16)];
-  }
-  function rgbParaHsv(r, g, b) {
-    r /= 255; g /= 255; b /= 255;
-    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-    let h = 0;
-    if (d) {
-      if (max === r) h = ((g - b) / d) % 6;
-      else if (max === g) h = (b - r) / d + 2;
-      else h = (r - g) / d + 4;
-      h *= 60;
-      if (h < 0) h += 360;
-    }
-    return [h, max ? d / max : 0, max];
-  }
-  function hsvParaHex(h, s, v) {
-    const c = v * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = v - c;
-    let r = 0, g = 0, b = 0;
-    if (h < 60) [r, g, b] = [c, x, 0];
-    else if (h < 120) [r, g, b] = [x, c, 0];
-    else if (h < 180) [r, g, b] = [0, c, x];
-    else if (h < 240) [r, g, b] = [0, x, c];
-    else if (h < 300) [r, g, b] = [x, 0, c];
-    else [r, g, b] = [c, 0, x];
-    const p = (n) => Math.round((n + m) * 255).toString(16).padStart(2, "0");
-    return "#" + p(r) + p(g) + p(b);
-  }
-
-  let seletor = null;
-  function abrirSeletorDeCor(botao, corInicial, aoMudar) {
-    fecharSeletorDeCor();
-    const rgb = hexParaRgb(corInicial) || [167, 235, 242];
-    let [h, s, v] = rgbParaHsv(rgb[0], rgb[1], rgb[2]);
-
-    const caixa = document.createElement("div");
-    caixa.className = "seletor-cor";
-    caixa.innerHTML = `
-      <div class="sc-abas"><span class="sc-aba ativa">Cor sólida</span></div>
-      <div class="sc-area" tabindex="0" role="application" aria-label="Escolher a cor"><span class="sc-bolinha"></span></div>
-      <div class="sc-matiz"><input type="range" min="0" max="360" step="1" aria-label="Matiz"></div>
-      <div class="sc-baixo">
-        <input class="sc-hex" type="text" maxlength="7" spellcheck="false" aria-label="Código hex da cor">
-        <button class="botao botao-icone sc-pipeta" type="button" title="Pegar uma cor da tela" aria-label="Pegar uma cor da tela">${P.icone("pipeta")}</button>
-      </div>`;
-    // Tem que nascer DENTRO da janela aberta. Nascendo fora, ele aparece
-    // atrás dela e não aceita clique nenhum.
-    (botao.closest("dialog") || document.body).appendChild(caixa);
-
-    const area = P.$(".sc-area", caixa);
-    const bolinha = P.$(".sc-bolinha", caixa);
-    const matiz = P.$(".sc-matiz input", caixa);
-    const hex = P.$(".sc-hex", caixa);
-    const pipeta = P.$(".sc-pipeta", caixa);
-    if (!window.EyeDropper) pipeta.hidden = true;
-
-    function desenhar(avisar) {
-      const cor = hsvParaHex(h, s, v);
-      area.style.background = `linear-gradient(to top, #000, rgba(0,0,0,0)), linear-gradient(to right, #fff, rgba(255,255,255,0)), hsl(${h} 100% 50%)`;
-      bolinha.style.left = `${s * 100}%`;
-      bolinha.style.top = `${(1 - v) * 100}%`;
-      bolinha.style.background = cor;
-      if (document.activeElement !== hex) hex.value = cor.toUpperCase();
-      matiz.value = Math.round(h);
-      if (avisar !== false) aoMudar(cor);
-    }
-
-    function pegarNaArea(e) {
-      const c = area.getBoundingClientRect();
-      s = Math.min(1, Math.max(0, (e.clientX - c.left) / c.width));
-      v = 1 - Math.min(1, Math.max(0, (e.clientY - c.top) / c.height));
-      desenhar();
-    }
-    area.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      area.setPointerCapture(e.pointerId);
-      pegarNaArea(e);
-      const mover = (ev) => pegarNaArea(ev);
-      area.addEventListener("pointermove", mover);
-      area.addEventListener("pointerup", () => area.removeEventListener("pointermove", mover), { once: true });
-    });
-    area.addEventListener("keydown", (e) => {
-      const passo = e.shiftKey ? 0.1 : 0.02;
-      if (e.key === "ArrowRight") s = Math.min(1, s + passo);
-      else if (e.key === "ArrowLeft") s = Math.max(0, s - passo);
-      else if (e.key === "ArrowUp") v = Math.min(1, v + passo);
-      else if (e.key === "ArrowDown") v = Math.max(0, v - passo);
-      else return;
-      e.preventDefault();
-      desenhar();
-    });
-    matiz.addEventListener("input", () => { h = Number(matiz.value); desenhar(); });
-    hex.addEventListener("input", () => {
-      const t = hex.value.trim();
-      const r = hexParaRgb(t);
-      if (!r) return;
-      [h, s, v] = rgbParaHsv(r[0], r[1], r[2]);
-      desenhar();
-    });
-    pipeta.addEventListener("click", async () => {
-      try {
-        const escolhida = await new window.EyeDropper().open();
-        const r = hexParaRgb(escolhida.sRGBHex);
-        if (!r) return;
-        [h, s, v] = rgbParaHsv(r[0], r[1], r[2]);
-        desenhar();
-      } catch (e) { /* cancelou */ }
-    });
-
-    // Fica encostado no botão, sem passar da borda da tela
-    const c = botao.getBoundingClientRect();
-    const largura = 232, altura = 268;
-    caixa.style.left = `${Math.max(8, Math.min(window.innerWidth - largura - 8, c.left + c.width / 2 - largura / 2))}px`;
-    caixa.style.top = `${c.bottom + 8 + altura > window.innerHeight ? Math.max(8, c.top - altura - 8) : c.bottom + 8}px`;
-    desenhar(false);
-
-    const foraDaCaixa = (e) => { if (!caixa.contains(e.target) && e.target !== botao && !botao.contains(e.target)) fecharSeletorDeCor(); };
-    const aoTeclar = (e) => { if (e.key === "Escape") { e.stopPropagation(); fecharSeletorDeCor(); } };
-    const aoRolar = (e) => { if (!caixa.contains(e.target)) fecharSeletorDeCor(); };
-    setTimeout(() => {
-      document.addEventListener("pointerdown", foraDaCaixa, true);
-      document.addEventListener("keydown", aoTeclar, true);
-      document.addEventListener("scroll", aoRolar, true);
-    }, 0);
-    seletor = { caixa, foraDaCaixa, aoTeclar, aoRolar };
-    area.focus();
-  }
-  function fecharSeletorDeCor() {
-    if (!seletor) return;
-    document.removeEventListener("pointerdown", seletor.foraDaCaixa, true);
-    document.removeEventListener("keydown", seletor.aoTeclar, true);
-    document.removeEventListener("scroll", seletor.aoRolar, true);
-    seletor.caixa.remove();
-    seletor = null;
+  function atualizarSino() {
+    const item = document.querySelector('.menu-item[data-aba="roteiro"]');
+    if (!item) return;
+    const total = pacotes.reduce((s, p) => s + naoLidas(p.id), 0);
+    let selo = item.querySelector(".menu-aviso");
+    if (!total) { if (selo) selo.remove(); return; }
+    if (!selo) { selo = document.createElement("span"); selo.className = "menu-aviso"; item.appendChild(selo); }
+    selo.textContent = total > 9 ? "9+" : String(total);
+    selo.title = `${P.plural(total, "novidade", "novidades")} nos links de roteiro`;
   }
 
   /* =========================================================
-     A ABA
+     INÍCIO
      ========================================================= */
   P.abas.roteiro = {
     async iniciar(s) {
       secao = s;
-      s.innerHTML = `
-        <div class="avisos"></div>
-        <div class="ferramentas">
-          <label class="busca"><span class="sr">Buscar</span>${P.icone("busca", "ico-p")}<input type="search" id="rt-busca" placeholder="Buscar por marca, produto ou categoria"></label>
-          <div class="filtros" id="rt-filtros" role="group" aria-label="Filtrar por status"></div>
-          <div class="grupo-botoes empurra">
-            <button class="botao botao-principal" type="button" id="rt-novo">${P.icone("mais", "ico-p")}Novo roteiro</button>
-          </div>
-        </div>
-        <div id="rt-lista"><p class="carregando">Carregando...</p></div>`;
-
-      P.$("#rt-busca", s).addEventListener("input", (e) => { busca = e.target.value.trim().toLowerCase(); desenharLista(); });
-      P.$("#rt-filtros", s).addEventListener("click", (e) => {
-        const b = e.target.closest("[data-filtro]");
-        if (!b) return;
-        filtro = b.dataset.filtro;
-        desenharLista();
-      });
-      P.$("#rt-novo", s).addEventListener("click", () => abrirJanela(null));
-      P.$("#rt-lista", s).addEventListener("click", aoClicarNaLista);
-      P.$("#rt-lista", s).addEventListener("keydown", (e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        const cartao = e.target.closest("[data-id]");
-        if (!cartao) return;
-        e.preventDefault();
-        cartao.click();
-      });
-      montarJanela();
-      prepararJanela();
+      s.innerHTML = `<div class="avisos"></div><div id="ap-conteudo"><p class="carregando">Carregando...</p></div>`;
+      s.addEventListener("click", aoClicar);
+      s.addEventListener("input", aoDigitar);
+      s.addEventListener("change", aoMudar);
+      s.addEventListener("toggle", (e) => {
+        const d = e.target.closest && e.target.closest("details[data-rot]");
+        if (!d || !atual) return;
+        const id = atual.roteiros[Number(d.dataset.rot)]?.id;
+        if (id) { if (d.open) abertos.add(id); else abertos.delete(id); }
+      }, true);
+      window.addEventListener("beforeunload", (e) => { if (sujo) { e.preventDefault(); e.returnValue = ""; } });
       await carregar();
     },
-    async aoMostrar() { await carregar(); }
+    async aoMostrar() { if (!atual) await carregar(); }
   };
 
   async function carregar() {
     const avisos = P.$(".avisos", secao);
     P.limparAvisos(avisos);
-    const [rr, rc, rm, rk] = await Promise.all([
-      P.lerSeguro("roteiros", (q) => q.order("criado_em", { ascending: false })),
+    const [rp, rr, rc, rm] = await Promise.all([
+      P.lerSeguro(TABELA, (q) => q.order("atualizado_em", { ascending: false })),
+      P.lerSeguro(RESPOSTAS, (q) => q.order("criado_em", { ascending: true }).limit(5000)),
       P.ler("campanhas"),
-      P.ler("marcas"),
-      P.ler("roteiro_comentarios")
+      P.ler("marcas")
     ]);
-    if (rr.erro) P.avisar(avisos, rr.erro.replace("banco.sql", "roteiro.sql"));
-    roteiros = rr.dados;
+    if (rp.erro) P.avisar(avisos, rp.erro.replace(/banco\.sql/g, "aprovacao.sql"));
+    pacotes = rp.dados.map(arrumar);
+    respostas = rr.erro ? [] : rr.dados;
     campanhas = rc.dados;
-    marcasBase = rm.dados;
-    comentarios = rk.erro ? [] : rk.dados;
+    marcasBase = rm.dados.filter((m) => m.nome && !m.exemplo);
+    atualizarSino();
     desenharLista();
   }
 
-  function filtrados() {
-    return roteiros.filter((r) => {
-      if (filtro !== "todos" && r.status !== filtro) return false;
-      if (!busca) return true;
-      return [r.marca, r.produto, r.categoria].some((c) => String(c || "").toLowerCase().includes(busca));
-    });
-  }
-
+  /* =========================================================
+     LISTA DOS PACOTES
+     ========================================================= */
   function desenharLista() {
-    const conta = (s) => roteiros.filter((r) => r.status === s).length;
-    P.$("#rt-filtros", secao).innerHTML =
-      `<button class="filtro" type="button" data-filtro="todos" aria-pressed="${filtro === "todos"}">Todos<span class="qtd">${roteiros.length}</span></button>` +
-      STATUS.map(([nome]) => `<button class="filtro" type="button" data-filtro="${P.esc(nome)}" aria-pressed="${filtro === nome}">${P.esc(nome)}<span class="qtd">${conta(nome)}</span></button>`).join("");
+    atual = null;
+    sujo = false;
+    const alvo = P.$("#ap-conteudo", secao);
+    const termo = busca.toLowerCase();
+    const conta = (s) => pacotes.filter((p) => p.status === s).length;
+    const visiveis = pacotes.filter((p) => (filtro === "todos" || p.status === filtro) &&
+      (!termo || [p.marca, p.produto, p.titulo].some((c) => String(c || "").toLowerCase().includes(termo))));
+    const totalRot = pacotes.reduce((s, p) => s + p.roteiros.length, 0);
+    const totalAprov = pacotes.reduce((s, p) => s + p.roteiros.filter((r) => aprovadoDe(p.id, r.id)).length, 0);
+    const numero = (rotulo, valor, sub) => `<div class="numero"><p class="numero-rotulo">${rotulo}</p><p class="numero-valor">${P.esc(valor)}</p>${sub ? `<p class="numero-sub">${P.esc(sub)}</p>` : ""}</div>`;
 
-    const lista = filtrados();
-    const alvo = P.$("#rt-lista", secao);
-    if (!roteiros.length) {
-      alvo.innerHTML = `<div class="cartao"><p class="vazio">Nenhum roteiro ainda. Clique em <b>Novo roteiro</b> para escrever o primeiro. Dentro do roteiro, onde você escrever <b>{{marca}}</b>, entra o nome da marca sozinho, e aí dá para gerar o mesmo roteiro para várias marcas de uma vez.</p></div>`;
-      return;
-    }
-    if (!lista.length) {
-      alvo.innerHTML = `<div class="cartao"><p class="vazio">Nenhum roteiro com essa busca ou filtro.</p></div>`;
-      return;
-    }
-    alvo.innerHTML = `<div class="rt-grade">${lista.map((r) => {
-      const campanha = campanhas.find((c) => c.id === r.campanha_id);
-      const fotos = Array.isArray(r.moodboard) ? r.moodboard.length : 0;
-      const recados = comentarios.filter((c) => String(c.roteiro_id) === String(r.id)).length;
-      return `<article class="rt-cartao" data-id="${P.esc(r.id)}" tabindex="0" role="button" style="${r.cor_ativa ? `--cor-marca:${P.esc(r.cor)}` : ""}">
-        <span class="rt-fita${r.cor_ativa ? " rt-fita-marca" : ""}" aria-hidden="true"></span>
-        <div class="rt-cartao-topo">
-          <b>${P.esc(personalizar(r.marca, r.marca) || "Sem marca")}</b>
-          ${P.pilula(r.status, corStatus(r.status))}
+    alvo.innerHTML = `
+      <div class="numeros" style="--colunas:4">
+        ${numero("Links de roteiro", P.inteiro(pacotes.length))}
+        ${numero("Roteiros", P.inteiro(totalRot))}
+        ${numero("Aprovados", P.inteiro(totalAprov), totalRot ? `${Math.round(P.divide(totalAprov, totalRot) * 100)}% do total` : "")}
+        ${numero("Novidades", P.inteiro(pacotes.reduce((s, p) => s + naoLidas(p.id), 0)), "comentários, escolhas e aprovações")}
+      </div>
+      <div class="ferramentas">
+        <label class="busca"><span class="sr">Buscar</span>${P.icone("busca", "ico-p")}<input type="search" id="ap-busca" placeholder="Buscar por marca ou produto" value="${P.esc(busca)}"></label>
+        <div class="filtros" role="group" aria-label="Filtrar por situação">
+          ${[["todos", "Todos"], ...STATUS.map(([s]) => [s, s])].map(([v, n]) =>
+            `<button class="filtro" type="button" data-ap-filtro="${P.esc(v)}" aria-pressed="${filtro === v}">${P.esc(n)}<span class="qtd">${v === "todos" ? pacotes.length : conta(v)}</span></button>`).join("")}
         </div>
-        <p class="mudo pequeno">${[r.produto, r.formato, r.categoria].filter(Boolean).map(P.esc).join(" · ") || "Sem produto nem categoria"}</p>
-        <div class="rt-cartao-pes">
-          ${campanha ? `<span class="pilula p-ciano" title="Trabalho vinculado">${P.esc(campanha.campanha || campanha.cliente)}</span>` : ""}
-          ${recados ? `<span class="pilula p-pessego" title="A marca comentou">${P.plural(recados, "comentário", "comentários")}</span>` : ""}
-          ${fotos ? `<span class="mudo pequeno">${P.plural(fotos, "foto", "fotos")}</span>` : ""}
-          <span class="mudo pequeno empurra">${r.visto_em ? `Visto ${P.esc(quando(r.visto_em))}` : "Ainda não visto"}</span>
-        </div>
-      </article>`;
-    }).join("")}</div>`;
+        <button class="botao botao-principal empurra" type="button" data-ap="novo">${P.icone("mais", "ico-p")}Novo link de roteiros</button>
+      </div>
+      ${!pacotes.length
+        ? `<div class="cartao"><p class="vazio">Nenhum link de roteiros ainda. Clique em <b>Novo link de roteiros</b>, coloque um ou vários roteiros com as opções de gancho, as referências e o que pode e não pode falar, e mande o link para a marca.<br>Ela escolhe o gancho com um toque, comenta em qualquer trecho e aprova no fim de cada roteiro. Tudo aparece aqui e chega no seu e-mail.</p></div>`
+        : !visiveis.length ? `<div class="cartao"><p class="vazio">Nenhum link com essa busca ou filtro.</p></div>`
+        : `<div class="ap-grade">${visiveis.map(cartaoDaLista).join("")}</div>`}`;
   }
 
-  function quando(iso) {
-    const d = iso ? new Date(iso) : null;
-    if (!d || isNaN(d)) return "";
-    const seg = Math.round((Date.now() - d.getTime()) / 1000);
-    if (seg < 60) return "agora mesmo";
-    if (seg < 3600) return `há ${P.plural(Math.round(seg / 60), "minuto", "minutos")}`;
-    if (seg < 86400) return `há ${P.plural(Math.round(seg / 3600), "hora", "horas")}`;
-    const dias = Math.round(seg / 86400);
-    if (dias === 1) return "ontem";
-    if (dias < 30) return `há ${P.plural(dias, "dia", "dias")}`;
-    return "em " + d.toLocaleDateString("pt-BR");
-  }
-
-  function aoClicarNaLista(e) {
-    const cartao = e.target.closest("[data-id]");
-    if (!cartao) return;
-    const r = roteiros.find((x) => String(x.id) === cartao.dataset.id);
-    if (r) abrirJanela(r);
+  function cartaoDaLista(p) {
+    const aprov = p.roteiros.filter((r) => aprovadoDe(p.id, r.id)).length;
+    const novas = naoLidas(p.id);
+    return `<article class="ap-cartao" data-ap-abrir="${P.esc(p.id)}" tabindex="0" role="button" style="${p.cor_ativa ? `--cor-marca:${P.esc(p.cor)}` : ""}">
+      <div class="ap-cartao-topo">
+        ${p.logo_url ? `<img src="${P.esc(p.logo_url)}" alt="" class="ap-logo-mini">` : ""}
+        <b>${P.esc(p.marca || "Sem marca")}</b>
+        ${P.pilula(p.status, corStatus(p.status))}
+      </div>
+      <p class="mudo pequeno">${P.esc([p.produto, p.titulo].filter(Boolean).join(" · ") || "Sem produto")}</p>
+      <div class="ap-barra" aria-label="${aprov} de ${p.roteiros.length} aprovados"><span style="width:${p.roteiros.length ? Math.round(aprov / p.roteiros.length * 100) : 0}%"></span></div>
+      <div class="ap-cartao-pes">
+        <span class="pequeno"><b>${aprov}</b> de ${P.plural(p.roteiros.length, "roteiro aprovado", "roteiros aprovados")}</span>
+        ${novas ? `<span class="pilula p-pessego">${P.plural(novas, "novidade", "novidades")}</span>` : ""}
+        <span class="mudo pequeno empurra">${p.visto_em ? `Visto ${P.esc(quandoFoi(p.visto_em))}` : "Ainda não visto"}${p.link_ligado ? "" : " · link desligado"}</span>
+      </div>
+      <div class="ap-cartao-acoes">
+        <button class="botao botao-icone" type="button" data-ap="copiar-lista" data-id="${P.esc(p.id)}" title="Copiar o link" aria-label="Copiar o link de ${P.esc(p.marca)}">${P.icone("copiar")}</button>
+        <a class="botao botao-icone" href="${P.esc(paginaDaMarca(p))}" target="_blank" rel="noopener" title="Ver como a marca vê" aria-label="Ver como a marca vê">${P.icone("olho")}</a>
+        <button class="botao botao-icone" type="button" data-ap="duplicar-lista" data-id="${P.esc(p.id)}" title="Duplicar" aria-label="Duplicar ${P.esc(p.marca)}">${P.icone("mais")}</button>
+        <button class="botao botao-icone" type="button" data-ap="apagar-lista" data-id="${P.esc(p.id)}" title="Apagar" aria-label="Apagar ${P.esc(p.marca)}">${P.icone("lixo")}</button>
+      </div>
+    </article>`;
   }
 
   /* =========================================================
-     A JANELA DO ROTEIRO
+     EDITOR
      ========================================================= */
-  const $j = (sel) => P.$(sel, P.$("#janela-roteiro"));
+  function novo() {
+    const ultimo = pacotes[0];
+    const base = { textos: { instrucao: ultimo ? ultimo.textos.instrucao : { ...INSTRUCAO } }, ritmo: ultimo ? ultimo.ritmo : 2.75,
+      gancho_extra: ultimo ? ultimo.gancho_extra : true, gancho_preco: ultimo ? ultimo.gancho_preco : 50, roteiros: [roteiroVazio()] };
+    abrirEditor(base);
+  }
 
-  function prepararJanela() {
-    const janela = P.$("#janela-roteiro");
-    if (!janela || janela.dataset.pronta) return;
-    janela.dataset.pronta = "1";
+  async function abrirEditor(o) {
+    atual = JSON.parse(JSON.stringify(arrumar(o)));
+    sujo = false;
+    lingua = "pt";
+    abertos.clear();
+    if (atual.roteiros[0]) abertos.add(atual.roteiros[0].id);
+    desenharEditor();
+    window.scrollTo(0, 0);
+    // Abriu o pacote: o que a marca fez deixa de ser novidade
+    if (atual.id && naoLidas(atual.id)) {
+      try { await banco.from(RESPOSTAS).update({ lido: true }).eq("aprovacao_id", atual.id).eq("lido", false); } catch (e) { /* segue */ }
+      respostasDe(atual.id).forEach((r) => { r.lido = true; });
+      atualizarSino();
+    }
+  }
 
-    P.$$("[data-fechar]", janela).forEach((b) => b.addEventListener("click", () => fecharJanela()));
-    janela.addEventListener("close", () => { fecharSeletorDeCor(); atual = null; });
+  const campo = (rotulo, entrada, opc) => `<div class="campo${opc && opc.largo ? " largo" : ""}"><label${opc && opc.para ? ` for="${opc.para}"` : ""}>${rotulo}</label>${entrada}${opc && opc.ajuda ? `<span class="campo-ajuda">${opc.ajuda}</span>` : ""}</div>`;
+  // Campo que muda de língua: mostra o texto da língua escolhida, com o português de dica
+  const textoLingua = (obj) => (lingua === "pt" ? obj.pt : obj[lingua]);
+  const dicaLingua = (obj) => (lingua === "pt" ? "" : obj.pt);
+  const marcaLingua = () => (lingua === "pt" ? "" : ` <span class="pilula p-ciano">${lingua.toUpperCase()}</span>`);
 
-    $j("#rt-form").addEventListener("submit", async (e) => { e.preventDefault(); await salvar(); });
+  function desenharEditor() {
+    const o = atual;
+    const alvo = P.$("#ap-conteudo", secao);
+    alvo.innerHTML = `
+      <div class="oc-barra">
+        <button class="botao" type="button" data-ap="voltar">${P.icone("esq", "ico-p")}Todos os links</button>
+        <div class="oc-barra-titulo">
+          <b id="ap-nome">${P.esc(o.marca || "Novo link de roteiros")}</b>
+          <span class="oc-sujo pequeno" id="ap-sujo"${sujo ? "" : " hidden"}>alterações não salvas</span>
+        </div>
+        <div class="grupo-botoes empurra">
+          <div class="filtros" role="group" aria-label="Língua dos textos">
+            ${LINGUAS.map(([v, n]) => `<button class="filtro" type="button" data-ap-lingua="${v}" aria-pressed="${lingua === v}" title="Escrever os textos em ${n.toLowerCase()}">${v.toUpperCase()}</button>`).join("")}
+          </div>
+          ${o.id ? `<button class="botao" type="button" data-ap="duplicar">${P.icone("mais", "ico-p")}Duplicar</button>` : ""}
+          <button class="botao" type="button" data-ap="ver">${P.icone("olho", "ico-p")}Ver como a marca vê</button>
+          <button class="botao botao-principal" type="button" data-ap="salvar">${P.icone("check", "ico-p")}Salvar</button>
+        </div>
+      </div>
+      ${lingua !== "pt" ? `<div class="ap-aviso-lingua">${P.icone("alerta", "ico-p")}<span>Você está escrevendo a versão em <b>${lingua === "en" ? "inglês" : "espanhol"}</b>. Só mudam a instrução, as observações, as referências e o que pode e não pode falar (os campos com a etiqueta ${lingua.toUpperCase()}). As falas continuam em português. Campo vazio mostra o português.</span></div>` : ""}
 
-    // Barra de formatação
-    $j("#rt-barra").addEventListener("mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); });
-    $j("#rt-barra").addEventListener("click", (e) => {
-      const b = e.target.closest("[data-cmd]");
-      if (!b) return;
-      const cmd = b.dataset.cmd;
-      if (cmd === "cor" || cmd === "destaque") {
-        abrirSeletorDeCor(b, cmd === "cor" ? "#173b43" : "#fff3a3", (nova) => {
-          comando(cmd === "cor" ? "foreColor" : "hiliteColor", nova, cmd === "destaque");
-        });
-        return;
-      }
-      if (cmd === "link") { inserirLink(); return; }
-      comando(cmd);
+      <div class="oc-editor">
+        <div class="oc-form">
+          <section class="cartao">
+            <div class="cartao-topo"><h2>A marca</h2></div>
+            <div class="cartao-corpo grade-campos">
+              ${campo("Marca *", `<input id="ap-marca" data-c="marca" type="text" value="${P.esc(o.marca)}" list="ap-marcas" autocomplete="off" required>
+                <datalist id="ap-marcas">${marcasBase.map((m) => `<option value="${P.esc(m.nome)}">`).join("")}</datalist>`, { para: "ap-marca" })}
+              ${campo("Produto", `<input id="ap-produto" data-c="produto" type="text" value="${P.esc(o.produto)}">`, { para: "ap-produto" })}
+              ${campo("Título da página", `<input id="ap-titulo" data-c="titulo" type="text" value="${P.esc(o.titulo)}" placeholder="Roteiros para aprovação">`,
+                { para: "ap-titulo", ajuda: "Ex.: Conteúdos de dezembro, 2 roteiros extras. Vazio, aparece \"Roteiros para aprovação\"." })}
+              ${campo("Situação", `<select id="ap-status" data-c="status">${STATUS.map(([s]) => `<option${s === o.status ? " selected" : ""}>${s}</option>`).join("")}</select>`, { para: "ap-status", ajuda: "Só você vê." })}
+              ${campo("Trabalho vinculado", `<select id="ap-campanha" data-c="campanha_id"><option value="">Nenhum</option>${campanhas.map((c) =>
+                `<option value="${P.esc(c.id)}"${c.id === o.campanha_id ? " selected" : ""}>${P.esc([c.campanha, c.cliente].filter(Boolean).join(" · "))}</option>`).join("")}</select>`, { para: "ap-campanha", ajuda: "Opcional. Liga com a aba Campanhas." })}
+              <div class="campo largo">
+                <span class="campo-rotulo">Logo da marca</span>
+                <div class="ap-logo">
+                  ${o.logo_url ? `<img src="${P.esc(o.logo_url)}" alt="Logo atual">` : `<span class="mudo pequeno">Sem logo: aparece o nome da marca.</span>`}
+                  <label class="botao">${P.icone("subir", "ico-p")}Subir logo<input type="file" accept="image/*" data-ap-subir="logo" hidden></label>
+                  ${o.logo_url ? `<button class="botao botao-icone" type="button" data-ap="tirar-logo" title="Tirar o logo" aria-label="Tirar o logo">${P.icone("lixo")}</button>` : ""}
+                </div>
+                <input type="hidden" data-c="logo_url" value="${P.esc(o.logo_url)}">
+              </div>
+              <div class="campo largo">
+                <span class="campo-rotulo">Cor da marca</span>
+                <div class="oc-cor">
+                  <label class="au-ligar"><input type="checkbox" data-c="cor_ativa"${o.cor_ativa ? " checked" : ""}>Usar a cor da marca</label>
+                  <input type="color" data-c="cor" value="${P.esc(/^#[0-9a-f]{6}$/i.test(o.cor) ? o.cor : "#a7ebf2")}" aria-label="Cor da marca">
+                  <span class="campo-ajuda">Desligado, a página usa o azul do seu site.</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="cartao">
+            <div class="cartao-topo"><h2>Instrução no topo${marcaLingua()}</h2></div>
+            <div class="cartao-corpo grade-campos">
+              ${campo("O que a marca lê primeiro", `<textarea id="ap-instrucao" data-t="instrucao" placeholder="${P.esc(dicaLingua(o.textos.instrucao) || INSTRUCAO[lingua])}">${P.esc(textoLingua(o.textos.instrucao))}</textarea>`, { para: "ap-instrucao", largo: true })}
+            </div>
+          </section>
+
+          <section class="cartao">
+            <div class="cartao-topo"><h2>Roteiros</h2>
+              <button class="botao" type="button" data-ap="add-roteiro">${P.icone("mais", "ico-p")}Novo roteiro</button>
+            </div>
+            <div class="cartao-corpo">
+              <div class="oc-lista" id="ap-roteiros">${htmlRoteiros()}</div>
+              <p class="mudo pequeno" style="margin-top:10px">Cada roteiro vira um quadrado na página da marca. Dentro: a observação do briefing, os ganchos para ela escolher um, e as partes do roteiro com fala, cena, ângulo e texto na tela. O tempo de cada fala é calculado pelo seu ritmo (lá embaixo).</p>
+            </div>
+          </section>
+
+          <section class="cartao">
+            <div class="cartao-topo"><h2>Referências${marcaLingua()}</h2>
+              <div class="grupo-botoes">
+                <label class="botao">${P.icone("foto", "ico-p")}Subir imagem<input type="file" accept="image/*" multiple data-ap-subir="referencia" hidden></label>
+                <button class="botao" type="button" data-ap="add-ref">${P.icone("mais", "ico-p")}Novo link</button>
+              </div>
+            </div>
+            <div class="cartao-corpo">
+              <div class="oc-lista" id="ap-refs">${htmlRefs()}</div>
+              <p class="mudo pequeno" style="margin-top:10px">Vídeos de referência, fotos, moodboard, o perfil da marca. Aparecem para a marca ver antes de aprovar.</p>
+            </div>
+          </section>
+
+          <section class="cartao">
+            <div class="cartao-topo"><h2>O que pode e o que não pode falar${marcaLingua()}</h2></div>
+            <div class="cartao-corpo grade-campos">
+              ${campo("Pode e precisa falar", `<textarea id="ap-pode" data-t="pode" placeholder="${P.esc(dicaLingua(o.textos.pode) || "Um item por linha. Ex.: Falar que é vegano")}">${P.esc(textoLingua(o.textos.pode))}</textarea>`, { para: "ap-pode", ajuda: "Um item por linha. Vira um tique verde." })}
+              ${campo("Não pode falar", `<textarea id="ap-nao" data-t="nao_pode" placeholder="${P.esc(dicaLingua(o.textos.nao_pode) || "Um item por linha. Ex.: Falar \"mais barato\"")}">${P.esc(textoLingua(o.textos.nao_pode))}</textarea>`, { para: "ap-nao", ajuda: "Um item por linha. Vira um X." })}
+            </div>
+          </section>
+
+          <section class="cartao">
+            <div class="cartao-topo"><h2>Gancho extra e tempo de fala</h2></div>
+            <div class="cartao-corpo grade-campos">
+              <label class="campo campo-marcar" for="ap-extra"><input id="ap-extra" type="checkbox" data-c="gancho_extra"${o.gancho_extra ? " checked" : ""}>Oferecer gancho extra para teste A/B</label>
+              ${campo("Preço de cada gancho extra (R$)", `<input id="ap-preco" data-c="gancho_preco" type="number" min="0" step="1" inputmode="decimal" value="${P.num(o.gancho_preco)}">`,
+                { para: "ap-preco", ajuda: "Depois de escolher o gancho, a marca pode pedir para testar outro também. Aparece aqui do lado quando ela pedir." })}
+              ${campo("Seu ritmo de fala (palavras por segundo)", `<input id="ap-ritmo" data-c="ritmo" type="number" min="1" max="6" step="0.05" inputmode="decimal" value="${P.num(o.ritmo) || 2.75}">`,
+                { para: "ap-ritmo", ajuda: "A média é 2,75. Para achar o seu: conte as palavras de um vídeo seu e divida pelos segundos que ele tem." })}
+            </div>
+          </section>
+
+          <section class="cartao">
+            <div class="cartao-topo"><h2>Só para você</h2></div>
+            <div class="cartao-corpo grade-campos">
+              ${campo("Anotações", `<textarea id="ap-notas" data-c="notas">${P.esc(o.notas)}</textarea>`, { para: "ap-notas", largo: true, ajuda: "Nunca aparece para a marca." })}
+            </div>
+          </section>
+        </div>
+
+        <aside class="oc-lado" id="ap-lado">${htmlLado()}</aside>
+      </div>`;
+  }
+
+  function htmlRoteiros() {
+    const rs = atual.roteiros;
+    if (!rs.length) return `<p class="vazio">Nenhum roteiro. Clique em "Novo roteiro".</p>`;
+    return rs.map((r, i) => {
+      const aprov = atual.id ? aprovadoDe(atual.id, r.id) : null;
+      const total = segundos(r.ganchos[0] && r.ganchos[0].fala, atual.ritmo) + r.partes.reduce((s, p) => s + segundos(p.fala, atual.ritmo), 0);
+      const id = (k) => `ap-r${i}-${k}`;
+      return `<details class="oc-item ap-roteiro${aprov ? " ap-aprovado" : ""}" data-rot="${i}"${abertos.has(r.id) ? " open" : ""}>
+        <summary class="oc-item-topo">
+          <span class="oc-num">${String(i + 1).padStart(2, "0")}</span>
+          <b class="oc-item-nome" data-nome-rot>${P.esc(r.titulo || "Roteiro sem nome")}</b>
+          ${aprov ? P.pilula("aprovado", "verde") : ""}
+          <span class="mudo pequeno" data-total-rot>${total ? `≈ ${total} s` : ""}</span>
+          <span class="grupo-botoes empurra">
+            <button class="botao botao-icone" type="button" data-ap="sobe-roteiro" data-i="${i}" title="Subir" aria-label="Subir"${i === 0 ? " disabled" : ""}>${P.icone("subir")}</button>
+            <button class="botao botao-icone" type="button" data-ap="desce-roteiro" data-i="${i}" title="Descer" aria-label="Descer"${i === rs.length - 1 ? " disabled" : ""}>${P.icone("baixar")}</button>
+            <button class="botao botao-icone" type="button" data-ap="dup-roteiro" data-i="${i}" title="Duplicar" aria-label="Duplicar">${P.icone("copiar")}</button>
+            <button class="botao botao-icone" type="button" data-ap="del-roteiro" data-i="${i}" title="Apagar" aria-label="Apagar">${P.icone("lixo")}</button>
+          </span>
+        </summary>
+        ${aprov ? `<p class="ap-aprovado-aviso">${P.icone("check", "ico-p")}Aprovado por <b>${P.esc(aprov.nome || "a marca")}</b> em ${P.esc(dataHora(aprov.criado_em))}${aprov.gancho != null ? `, com o gancho ${aprov.gancho + 1}` : ""}. Se mudar alguma coisa, avise a marca.</p>` : ""}
+        <div class="grade-campos">
+          ${campo("Nome da ideia", `<input id="${id("titulo")}" data-rc="titulo" type="text" value="${P.esc(r.titulo)}" placeholder="Ex.: Personagem, O dólar subiu">`, { para: id("titulo") })}
+          ${campo("Formato", `<input id="${id("formato")}" data-rc="formato" type="text" value="${P.esc(r.formato)}" list="ap-formatos">`, { para: id("formato") })}
+          ${campo("Duração", `<input id="${id("duracao")}" data-rc="duracao" type="text" value="${P.esc(r.duracao)}" placeholder="Ex.: 30 a 45 s">`, { para: id("duracao") })}
+          ${campo("Onde vai rodar", `<input id="${id("onde")}" data-rc="onde" type="text" value="${P.esc(r.onde)}" list="ap-onde">`, { para: id("onde") })}
+          ${campo(`Observação do briefing${marcaLingua()}`, `<textarea id="${id("observacao")}" data-rt="observacao" placeholder="${P.esc(dicaLingua(r.observacao) || "O principal que a marca pediu. Ex.: Produto aparece antes dos 5 segundos.")}">${P.esc(textoLingua(r.observacao))}</textarea>`, { para: id("observacao"), largo: true })}
+        </div>
+
+        <div class="ap-sub">
+          <div class="ap-sub-topo"><b>Ganchos para a marca escolher</b><button class="botao botao-pequeno" type="button" data-ap="add-gancho" data-r="${i}">${P.icone("mais", "ico-p")}Gancho</button></div>
+          ${r.ganchos.map((g, j) => `<div class="ap-linha" data-g="${j}">
+            <span class="ap-linha-n">${j + 1}</span>
+            <div class="ap-linha-campos">
+              <textarea data-gc="fala" rows="2" placeholder="O que eu falo. Ex.: Para de usar amaciante na sua roupa de treino." aria-label="Fala do gancho ${j + 1}">${P.esc(g.fala)}</textarea>
+              <input data-gc="tela" type="text" value="${P.esc(g.tela)}" placeholder="Cena: o que aparece. Ex.: Chego do treino e separo a roupa." aria-label="Cena do gancho ${j + 1}">
+            </div>
+            <span class="ap-tempo" data-tempo>${segundos(g.fala, atual.ritmo) ? `≈ ${segundos(g.fala, atual.ritmo)} s` : ""}</span>
+            <span class="ap-linha-acoes">
+              <button class="botao botao-icone" type="button" data-ap="sobe-gancho" data-r="${i}" data-i="${j}" title="Subir" aria-label="Subir"${j === 0 ? " disabled" : ""}>${P.icone("subir")}</button>
+              <button class="botao botao-icone" type="button" data-ap="del-gancho" data-r="${i}" data-i="${j}" title="Apagar" aria-label="Apagar">${P.icone("lixo")}</button>
+            </span>
+          </div>`).join("") || `<p class="mudo pequeno">Sem ganchos: a marca aprova direto.</p>`}
+        </div>
+
+        <div class="ap-sub">
+          <div class="ap-sub-topo"><b>Roteiro, depois do gancho</b><button class="botao botao-pequeno" type="button" data-ap="add-parte" data-r="${i}">${P.icone("mais", "ico-p")}Parte</button></div>
+          ${r.partes.map((p, k) => `<div class="ap-parte" data-p="${k}">
+            <div class="ap-parte-topo">
+              <input data-pc="etapa" type="text" value="${P.esc(p.etapa)}" list="ap-etapas" class="ap-etapa" aria-label="Nome da parte ${k + 1}" placeholder="Parte ${k + 1}">
+              <label class="au-ligar"><input type="checkbox" data-pc="obrigatoria"${p.obrigatoria ? " checked" : ""}>Fala obrigatória da marca</label>
+              <span class="ap-tempo" data-tempo>${segundos(p.fala, atual.ritmo) ? `≈ ${segundos(p.fala, atual.ritmo)} s` : ""}</span>
+              <span class="ap-linha-acoes">
+                <button class="botao botao-icone" type="button" data-ap="sobe-parte" data-r="${i}" data-i="${k}" title="Subir" aria-label="Subir"${k === 0 ? " disabled" : ""}>${P.icone("subir")}</button>
+                <button class="botao botao-icone" type="button" data-ap="del-parte" data-r="${i}" data-i="${k}" title="Apagar" aria-label="Apagar">${P.icone("lixo")}</button>
+              </span>
+            </div>
+            <textarea data-pc="fala" rows="2" placeholder="Fala" aria-label="Fala da parte ${k + 1}">${P.esc(p.fala)}</textarea>
+            <div class="ap-direcoes">
+              <input data-pc="cena" type="text" value="${P.esc(p.cena)}" placeholder="Cena" aria-label="Cena da parte ${k + 1}">
+              <input data-pc="angulo" type="text" value="${P.esc(p.angulo)}" placeholder="Ângulo" aria-label="Ângulo da parte ${k + 1}">
+              <input data-pc="tela" type="text" value="${P.esc(p.tela)}" placeholder="Texto na tela" aria-label="Texto na tela da parte ${k + 1}">
+            </div>
+          </div>`).join("")}
+        </div>
+
+        <div class="grade-campos">
+          ${campo(`Observações${marcaLingua()}`, `<textarea id="${id("obs")}" data-rt="observacoes" placeholder="${P.esc(dicaLingua(r.observacoes) || "Ex.: Composição no lettering, não na fala.")}">${P.esc(textoLingua(r.observacoes))}</textarea>`, { para: id("obs"), largo: true })}
+        </div>
+      </details>`;
+    }).join("") + `<datalist id="ap-formatos">${FORMATOS.map((f) => `<option value="${P.esc(f)}">`).join("")}</datalist>
+      <datalist id="ap-onde">${ONDE.map((f) => `<option value="${P.esc(f)}">`).join("")}</datalist>
+      <datalist id="ap-etapas">${ETAPAS.map((f) => `<option value="${P.esc(f)}">`).join("")}</datalist>`;
+  }
+
+  function htmlRefs() {
+    const xs = atual.referencias;
+    if (!xs.length) return `<p class="vazio">Nenhuma referência. Elas são opcionais.</p>`;
+    return xs.map((x, i) => `<div class="ap-linha ap-ref" data-ref="${i}">
+      ${x.tipo === "imagem" ? `<img src="${P.esc(x.url)}" alt="" class="ap-ref-img">` : `<span class="ap-linha-n">${P.icone("link", "ico-p")}</span>`}
+      <div class="ap-linha-campos">
+        ${x.tipo === "imagem" ? `<input type="hidden" data-fc="url" value="${P.esc(x.url)}">` : `<input data-fc="url" type="url" value="${P.esc(x.url)}" placeholder="https://..." aria-label="Endereço da referência ${i + 1}">`}
+        <input data-ft="titulo" type="text" value="${P.esc(textoLingua(x.titulo))}" placeholder="${P.esc(dicaLingua(x.titulo) || (x.tipo === "imagem" ? "Legenda (opcional)" : "Nome do link. Ex.: Vídeo de referência da marca"))}" aria-label="Nome da referência ${i + 1}">
+      </div>
+      <input type="hidden" data-fc="tipo" value="${P.esc(x.tipo)}"><input type="hidden" data-fc="caminho" value="${P.esc(x.caminho || "")}">
+      <span class="ap-linha-acoes">
+        <button class="botao botao-icone" type="button" data-ap="sobe-ref" data-i="${i}" title="Subir" aria-label="Subir"${i === 0 ? " disabled" : ""}>${P.icone("subir")}</button>
+        <button class="botao botao-icone" type="button" data-ap="del-ref" data-i="${i}" title="Apagar" aria-label="Apagar">${P.icone("lixo")}</button>
+      </span>
+    </div>`).join("");
+  }
+
+  /* ---------- O lado: link e o que a marca fez ---------- */
+  function htmlLado() {
+    const o = atual;
+    if (!o.id) {
+      return `<div class="rt-link-caixa"><b>O link para a marca</b>
+        <p class="mudo pequeno">Salve para gerar o link. Depois é só copiar e mandar.</p>
+        <button class="botao botao-principal" type="button" data-ap="salvar">${P.icone("check", "ico-p")}Salvar e gerar o link</button></div>`;
+    }
+    const rs = respostasDe(o.id).filter((r) => r.tipo !== "resposta");
+    const aprovados = o.roteiros.filter((r) => aprovadoDe(o.id, r.id)).length;
+    return `
+      <div class="rt-link-caixa">
+        <b>O link para a marca</b>
+        <p class="rt-link-texto">${P.esc(endereco(o))}</p>
+        <div class="grupo-botoes">
+          <button class="botao botao-principal" type="button" data-ap="copiar">${P.icone("copiar", "ico-p")}Copiar o link</button>
+          <button class="botao" type="button" data-ap="ligar">${P.icone(o.link_ligado ? "olho-fechado" : "olho", "ico-p")}${o.link_ligado ? "Desligar" : "Ligar"}</button>
+          <button class="botao botao-perigo" type="button" data-ap="token" title="O link antigo para de funcionar">${P.icone("recarregar", "ico-p")}Link novo</button>
+        </div>
+        <p class="mudo pequeno">${o.link_ligado ? "A página mostra a última versão salva, no mesmo link." : "Link desligado: ninguém consegue abrir agora."}</p>
+      </div>
+      <div class="cartao">
+        <div class="cartao-topo"><h2>O que a marca fez</h2><span class="mudo pequeno">${aprovados} de ${o.roteiros.length} aprovados</span></div>
+        <div class="cartao-corpo">
+          <div class="oc-dado"><span>Abriu o link</span><b>${o.visualizacoes ? P.plural(o.visualizacoes, "vez", "vezes") : "ainda não"}</b></div>
+          ${o.visto_em ? `<div class="oc-dado"><span>Última vez</span><b>${P.esc(quandoFoi(o.visto_em))}</b></div>` : ""}
+          <div class="ap-eventos">${rs.filter((r) => r.tipo !== "abriu").slice().reverse().map(htmlEvento).join("") || `<p class="mudo pequeno">Quando a marca escolher um gancho, comentar ou aprovar, aparece aqui e chega no seu e-mail.</p>`}</div>
+        </div>
+      </div>`;
+  }
+
+  function htmlEvento(r) {
+    const indice = atual.roteiros.findIndex((x) => x.id === r.roteiro_id);
+    const rot = indice >= 0 ? `Roteiro ${indice + 1}${atual.roteiros[indice].titulo ? ` · ${atual.roteiros[indice].titulo}` : ""}` : "Roteiro que saiu";
+    const quem = P.esc(r.nome || "A marca");
+    let texto = "";
+    if (r.tipo === "gancho") texto = `<b>${quem}</b> escolheu o gancho ${r.gancho + 1}`;
+    if (r.tipo === "gancho_extra") texto = r.texto === "nao" ? `<b>${quem}</b> desistiu do gancho extra ${r.gancho + 1}` : `<b>${quem}</b> pediu o gancho ${r.gancho + 1} como extra (+${P.esc(P.moeda(atual.gancho_preco))})`;
+    if (r.tipo === "aprovou") texto = `<b>${quem}</b> aprovou${r.gancho != null ? ` com o gancho ${r.gancho + 1}` : ""}`;
+    if (r.tipo === "comentario") texto = `<b>${quem}</b> comentou${r.citacao ? ` em <i>"${P.esc(r.citacao.slice(0, 80))}${r.citacao.length > 80 ? "…" : ""}"</i>` : ""}: ${P.esc(r.texto)}`;
+    const respostasDela = respostas.filter((x) => x.tipo === "resposta" && x.responde_a === r.id);
+    return `<div class="ap-evento ap-ev-${r.tipo}" data-evento="${P.esc(r.id)}">
+      <p class="pequeno mudo">${P.esc(rot)} · ${P.esc(dataHora(r.criado_em))}</p>
+      <p>${texto}</p>
+      ${respostasDela.map((x) => `<p class="ap-resposta pequeno"><b>Você:</b> ${P.esc(x.texto)}</p>`).join("")}
+      <div class="grupo-botoes">
+        ${r.tipo === "comentario" ? `<button class="botao botao-pequeno" type="button" data-ap="responder" data-id="${P.esc(r.id)}">Responder</button>` : ""}
+        <button class="botao botao-icone" type="button" data-ap="apagar-evento" data-id="${P.esc(r.id)}" title="${r.tipo === "aprovou" ? "Desfazer a aprovação" : "Apagar"}" aria-label="Apagar">${P.icone("lixo")}</button>
+      </div>
+    </div>`;
+  }
+
+  /* ---------- Ler a tela para dentro do "atual" ---------- */
+  function valorDe(el) {
+    if (el.type === "checkbox") return el.checked;
+    if (el.type === "number") return el.value === "" ? 0 : P.num(el.value);
+    return el.value.trim();
+  }
+  const guardarLingua = (obj, valor) => { obj[lingua] = valor; };
+
+  function lerEditor() {
+    const ed = P.$(".oc-editor", secao);
+    if (!ed || !atual) return;
+    P.$$("[data-c]", ed).forEach((el) => {
+      const v = valorDe(el);
+      atual[el.dataset.c] = el.dataset.c === "campanha_id" ? (v || null) : v;
     });
-    $j("#rt-fonte").addEventListener("change", (e) => { comando("fontName", e.target.value); e.target.selectedIndex = 0; });
-    $j("#rt-tamanho").addEventListener("change", (e) => { comando("fontSize", e.target.value); e.target.selectedIndex = 0; });
-
-    // Editor
-    const editor = $j("#rt-editor");
-    editor.addEventListener("input", () => marcarVazio());
-    editor.addEventListener("paste", (e) => {
-      e.preventDefault();
-      const texto = (e.clipboardData || window.clipboardData).getData("text/plain");
-      document.execCommand("insertText", false, texto);
-    });
-
-    // Cor da marca
-    $j("#rt-cor-ativa").addEventListener("change", (e) => {
-      $j("#rt-bolinha").disabled = !e.target.checked;
-      aplicarCorNaJanela();
-    });
-    $j("#rt-bolinha").addEventListener("click", (ev) => {
-      abrirSeletorDeCor(ev.currentTarget, $j("#rt-bolinha").dataset.cor || "#a7ebf2", (nova) => {
-        $j("#rt-bolinha").dataset.cor = nova;
-        aplicarCorNaJanela();
+    P.$$("[data-t]", ed).forEach((el) => guardarLingua(atual.textos[el.dataset.t], el.value.trim()));
+    P.$$("details[data-rot]", ed).forEach((card) => {
+      const r = atual.roteiros[Number(card.dataset.rot)];
+      if (!r) return;
+      P.$$("[data-rc]", card).forEach((el) => { r[el.dataset.rc] = el.value.trim(); });
+      P.$$("[data-rt]", card).forEach((el) => guardarLingua(r[el.dataset.rt], el.value.trim()));
+      r.ganchos = P.$$("[data-g]", card).map((linha) => ({ fala: P.$("[data-gc=fala]", linha).value.trim(), tela: P.$("[data-gc=tela]", linha).value.trim() }));
+      r.partes = P.$$("[data-p]", card).map((linha) => {
+        const p = {};
+        P.$$("[data-pc]", linha).forEach((el) => { p[el.dataset.pc] = valorDe(el); });
+        return p;
       });
     });
-
-    // Visualização
-    $j("#rt-recarregar").addEventListener("click", conferirVisualizacao);
-
-    // Moodboard
-    $j("#rt-anexar").addEventListener("click", () => $j("#rt-arquivo").click());
-    $j("#rt-arquivo").addEventListener("change", subirFotos);
-    $j("#rt-colar-link").addEventListener("click", colarLinkDeImagem);
-    $j("#rt-foto-link").addEventListener("input", (e) => {
-      if (fotoEscolhida < 0) return;
-      moodboard[fotoEscolhida].link = e.target.value.trim();
-      desenharMoodboard();
-    });
-    $j("#rt-foto-abrir").addEventListener("click", () => {
-      const l = fotoEscolhida >= 0 ? moodboard[fotoEscolhida].link : "";
-      if (l) window.open(l, "_blank", "noopener");
-    });
-    $j("#rt-foto-tirar").addEventListener("click", tirarFoto);
-
-    // Rodapé
-    $j("#rt-copiar").addEventListener("click", copiarTudo);
-    $j("#rt-varias").addEventListener("click", gerarParaVarias);
-    $j("#rt-apagar").addEventListener("click", apagar);
-    $j("#rt-copiar-link").addEventListener("click", copiarLink);
-    $j("#rt-abrir-link").addEventListener("click", () => { const l = linkDoRoteiro(); if (l) window.open(l, "_blank", "noopener"); });
-    $j("#rt-link-ligado").addEventListener("change", () => mostrarLink());
-  }
-
-  function comando(nome, valor, comCss) {
-    $j("#rt-editor").focus();
-    try {
-      if (comCss) document.execCommand("styleWithCSS", false, true);
-      document.execCommand(nome, false, valor === undefined ? null : valor);
-      if (comCss) document.execCommand("styleWithCSS", false, false);
-    } catch (e) { P.toast("Esse navegador não deixou aplicar essa formatação.", "erro"); }
-    marcarVazio();
-  }
-
-  function inserirLink() {
-    const editor = $j("#rt-editor");
-    editor.focus();
-    const selecao = String(window.getSelection() || "");
-    const url = prompt(selecao ? `Link para "${selecao}":` : "Cole o link:", "https://");
-    if (!url || !/^https?:\/\/.+/i.test(url.trim())) { if (url !== null) P.toast("O link tem que começar com https://", "erro"); return; }
-    if (selecao) comando("createLink", url.trim());
-    else {
-      document.execCommand("insertHTML", false, `<a href="${P.esc(url.trim())}" target="_blank" rel="noopener noreferrer">${P.esc(url.trim())}</a>`);
-      marcarVazio();
-    }
-  }
-
-  const marcarVazio = () => {
-    const e = $j("#rt-editor");
-    e.classList.toggle("vazio", !e.textContent.trim() && !e.querySelector("img"));
-  };
-
-  function aplicarCorNaJanela() {
-    const ligada = $j("#rt-cor-ativa").checked;
-    const cor = $j("#rt-bolinha").dataset.cor || "#a7ebf2";
-    $j("#rt-bolinha").style.background = cor;
-    P.$("#janela-roteiro").style.setProperty("--cor-marca", ligada ? cor : "var(--azul)");
-    P.$("#janela-roteiro").classList.toggle("com-cor", ligada);
-  }
-
-  function opcoesDeCampanha(escolhida) {
-    const ativas = campanhas.filter((c) => c.ativa !== false && !c.exemplo);
-    const paradas = campanhas.filter((c) => c.ativa === false && !c.exemplo);
-    const linha = (c) => `<option value="${P.esc(c.id)}"${String(escolhida) === String(c.id) ? " selected" : ""}>${P.esc(c.campanha || "Sem nome")}${c.cliente ? ` (${P.esc(c.cliente)})` : ""}</option>`;
-    return `<option value="">Nenhum</option>` +
-      (ativas.length ? `<optgroup label="Campanhas ativas">${ativas.map(linha).join("")}</optgroup>` : "") +
-      (paradas.length ? `<optgroup label="Campanhas encerradas">${paradas.map(linha).join("")}</optgroup>` : "");
-  }
-
-  function abrirJanela(r) {
-    atual = r;
-    moodboard = r && Array.isArray(r.moodboard) ? JSON.parse(JSON.stringify(r.moodboard)) : [];
-    fotoEscolhida = -1;
-    // Todo roteiro já nasce com o link dele, mesmo antes do primeiro Salvar
-    tokenNovo = r ? "" : gerarToken();
-
-    $j("#rt-marca").value = r ? r.marca : "";
-    $j("#rt-status").value = r ? r.status : "Rascunho";
-    $j("#rt-produto").value = r ? r.produto : "";
-    $j("#rt-categoria").value = r ? r.categoria : "";
-    $j("#rt-formato").value = (r && r.formato) || "";
-    $j("#rt-ideia").value = (r && r.ideia) || "";
-    $j("#rt-dmin").value = r ? r.duracao_min : "";
-    $j("#rt-dmax").value = r ? r.duracao_max : "";
-    $j("#rt-campanha").innerHTML = opcoesDeCampanha(r ? r.campanha_id : "");
-    $j("#rt-editor").innerHTML = r ? limparHtml(r.roteiro) : "";
-    $j("#rt-cor-ativa").checked = !!(r && r.cor_ativa);
-    $j("#rt-bolinha").dataset.cor = (r && r.cor) || "#a7ebf2";
-    $j("#rt-bolinha").disabled = !(r && r.cor_ativa);
-    $j("#rt-link-ligado").checked = r ? r.link_ligado !== false : true;
-    $j("#rt-apagar").hidden = !r;
-    $j("#rt-varias").hidden = false;
-    $j("#rt-titulo-janela").textContent = r ? "Editar roteiro" : "Novo roteiro";
-
-    aplicarCorNaJanela();
-    marcarVazio();
-    desenharVisualizacao();
-    desenharMoodboard();
-    mostrarLink();
-    carregarComentarios();
-
-    const janela = P.$("#janela-roteiro");
-    if (typeof janela.showModal === "function") janela.showModal(); else janela.setAttribute("open", "");
-    $j("#rt-marca").focus();
-  }
-
-  function fecharJanela() {
-    const janela = P.$("#janela-roteiro");
-    if (janela.open) janela.close();
-  }
-
-  function desenharVisualizacao() {
-    const alvo = $j("#rt-visu-texto");
-    if (!atual || !atual.visto_em) { alvo.textContent = "Ainda não visualizado pela marca."; return; }
-    const d = new Date(atual.visto_em);
-    alvo.innerHTML = `<b>Visualizado ${P.esc(quando(atual.visto_em))}</b><br><span class="mudo">${P.esc(d.toLocaleString("pt-BR"))}${atual.visualizacoes > 1 ? `, ${P.plural(atual.visualizacoes, "vez", "vezes")}` : ""}</span>`;
-  }
-
-  /* ---------- Comentários que a marca deixou no link ---------- */
-  async function carregarComentarios() {
-    const bloco = $j("#rt-coment-bloco");
-    if (!atual) { bloco.hidden = true; return; }
-    const r = await P.ler("roteiro_comentarios", (q) => q.eq("roteiro_id", atual.id).order("criado_em", { ascending: false }));
-    if (r.erro || !r.dados.length) { bloco.hidden = true; return; }
-    bloco.hidden = false;
-    $j("#rt-coment-conta").textContent = P.plural(r.dados.length, "comentário", "comentários");
-    $j("#rt-coment-lista").innerHTML = r.dados.map((c) => `
-      <article class="rt-coment">
-        <div class="rt-coment-topo">
-          <b>${P.esc(c.nome || "Sem nome")}</b>
-          <span class="mudo pequeno">${P.esc(quando(c.criado_em))}</span>
-        </div>
-        <p class="rt-coment-texto">${P.esc(c.texto)}</p>
-      </article>`).join("");
-  }
-
-  async function conferirVisualizacao() {
-    if (!atual) { P.toast("Salve o roteiro primeiro."); return; }
-    const botao = $j("#rt-recarregar");
-    botao.classList.add("girando");
-    const r = await P.ler("roteiros", (q) => q.eq("id", atual.id));
-    botao.classList.remove("girando");
-    if (r.erro || !r.dados.length) { P.toast("Não consegui conferir agora.", "erro"); return; }
-    const antes = atual.visto_em;
-    atual.visto_em = r.dados[0].visto_em;
-    atual.visualizacoes = r.dados[0].visualizacoes;
-    desenharVisualizacao();
-    const novo = roteiros.find((x) => x.id === atual.id);
-    if (novo) { novo.visto_em = atual.visto_em; novo.visualizacoes = atual.visualizacoes; }
-    await carregarComentarios();
-    P.toast(atual.visto_em ? (antes === atual.visto_em ? "Sem novidade desde a última vez." : "A marca abriu o roteiro.") : "A marca ainda não abriu.");
-  }
-
-  /* ---------- O link de aprovação ---------- */
-  const codigoDoRoteiro = () => (atual && atual.token) || tokenNovo || "";
-  const linkDoRoteiro = () => { const c = codigoDoRoteiro(); return c ? `${enderecoPublico()}?r=${c}` : ""; };
-
-  function mostrarLink() {
-    const caixa = $j("#rt-link-caixa");
-    const link = linkDoRoteiro();
-    caixa.hidden = !link;
-    if (!link) return;
-    const ligado = $j("#rt-link-ligado").checked;
-    const salvo = !!atual;
-    $j("#rt-link-texto").textContent = ligado ? link : "Link desligado. A marca vê uma página dizendo que o link não está disponível.";
-    // Antes do primeiro Salvar o link já existe, mas ainda não abre nada
-    $j("#rt-link-aviso").hidden = salvo;
-    $j("#rt-copiar-link").disabled = !ligado || !salvo;
-    $j("#rt-abrir-link").disabled = !ligado || !salvo;
-  }
-
-  async function copiarLink() {
-    const link = linkDoRoteiro();
-    if (!link) return;
-    try { await navigator.clipboard.writeText(link); P.toast("Link copiado. Pode mandar para a marca."); }
-    catch (e) { P.toast("Não consegui copiar. Selecione o link e use Ctrl C.", "erro"); }
-  }
-
-  /* =========================================================
-     MOODBOARD
-     ========================================================= */
-  function desenharMoodboard() {
-    const palco = $j("#rt-palco");
-    if (!moodboard.length) {
-      palco.innerHTML = `<p class="rt-palco-vazio">Nenhuma foto ainda. Use o botão <b>Anexar foto</b> aqui embaixo.</p>`;
-    } else {
-      palco.innerHTML = moodboard.map((f, i) => `
-        <div class="rt-foto${i === fotoEscolhida ? " escolhida" : ""}" data-foto="${i}" style="left:${P.num(f.x)}%;top:${P.num(f.y)}%;z-index:${P.num(f.z) || 1}" tabindex="0" role="button" aria-label="Foto ${i + 1} do moodboard">
-          <img src="${P.esc(f.url)}" alt="" draggable="false">
-          ${f.link ? `<span class="rt-foto-selo" title="${P.esc(f.link)}">${P.icone("link", "ico-p")}</span>` : ""}
-        </div>`).join("");
-    }
-    const painel = $j("#rt-foto-painel");
-    painel.hidden = fotoEscolhida < 0;
-    if (fotoEscolhida >= 0) {
-      $j("#rt-foto-link").value = moodboard[fotoEscolhida].link || "";
-      $j("#rt-foto-abrir").disabled = !moodboard[fotoEscolhida].link;
-    }
-    $j("#rt-mood-conta").textContent = moodboard.length ? P.plural(moodboard.length, "foto", "fotos") : "";
-  }
-
-  function prepararArrastoDaFoto(palco) {
-    palco.addEventListener("pointerdown", (e) => {
-      const caixa = e.target.closest("[data-foto]");
-      if (!caixa) return;
-      e.preventDefault();
-      const i = Number(caixa.dataset.foto);
-      fotoEscolhida = i;
-      moodboard[i].z = Math.max(0, ...moodboard.map((f) => P.num(f.z))) + 1;
-      const area = palco.getBoundingClientRect();
-      const dentro = caixa.getBoundingClientRect();
-      const dx = e.clientX - dentro.left;
-      const dy = e.clientY - dentro.top;
-      let arrastou = false;
-      caixa.setPointerCapture(e.pointerId);
-      caixa.classList.add("arrastando");
-
-      const mover = (ev) => {
-        arrastou = true;
-        const x = ((ev.clientX - dx - area.left) / area.width) * 100;
-        const y = ((ev.clientY - dy - area.top) / area.height) * 100;
-        moodboard[i].x = Math.min(92, Math.max(0, x));
-        moodboard[i].y = Math.min(88, Math.max(0, y));
-        caixa.style.left = `${moodboard[i].x}%`;
-        caixa.style.top = `${moodboard[i].y}%`;
-        caixa.style.zIndex = moodboard[i].z;
-      };
-      const soltar = () => {
-        caixa.removeEventListener("pointermove", mover);
-        caixa.classList.remove("arrastando");
-        desenharMoodboard();
-        void arrastou;
-      };
-      caixa.addEventListener("pointermove", mover);
-      caixa.addEventListener("pointerup", soltar, { once: true });
-      caixa.addEventListener("pointercancel", soltar, { once: true });
-    });
-    // Pelo teclado
-    palco.addEventListener("keydown", (e) => {
-      const caixa = e.target.closest("[data-foto]");
-      if (!caixa) return;
-      const i = Number(caixa.dataset.foto);
-      const passo = e.shiftKey ? 8 : 2;
-      if (e.key === "ArrowRight") moodboard[i].x = Math.min(92, P.num(moodboard[i].x) + passo);
-      else if (e.key === "ArrowLeft") moodboard[i].x = Math.max(0, P.num(moodboard[i].x) - passo);
-      else if (e.key === "ArrowDown") moodboard[i].y = Math.min(88, P.num(moodboard[i].y) + passo);
-      else if (e.key === "ArrowUp") moodboard[i].y = Math.max(0, P.num(moodboard[i].y) - passo);
-      else if (e.key === "Enter" || e.key === " ") { fotoEscolhida = i; }
-      else return;
-      e.preventDefault();
-      desenharMoodboard();
-      const dnovo = P.$(`[data-foto="${i}"]`, palco);
-      if (dnovo) dnovo.focus();
+    atual.referencias = P.$$("[data-ref]", ed).map((linha) => {
+      const i = Number(linha.dataset.ref);
+      const x = { ...atual.referencias[i] };
+      P.$$("[data-fc]", linha).forEach((el) => { x[el.dataset.fc] = el.value.trim(); });
+      x.titulo = traduzivel(atual.referencias[i] && atual.referencias[i].titulo);
+      guardarLingua(x.titulo, P.$("[data-ft=titulo]", linha).value.trim());
+      return x;
     });
   }
 
-  async function subirFotos(e) {
-    const arquivos = Array.from(e.target.files || []);
-    e.target.value = "";
-    if (!arquivos.length) return;
-    const botao = $j("#rt-anexar");
-    botao.disabled = true;
-    let entraram = 0, falhas = 0;
-    for (const arquivo of arquivos) {
-      if (!/^image\//.test(arquivo.type)) { falhas++; continue; }
-      if (arquivo.size > 8 * 1024 * 1024) { P.toast(`"${arquivo.name}" passa de 8 MB. Diminua a foto e tente de novo.`, "erro"); falhas++; continue; }
-      botao.textContent = `Subindo ${entraram + 1} de ${arquivos.length}...`;
-      const limpo = arquivo.name.normalize("NFD").replace(/[^\w.\-]/g, "-").slice(-60);
-      const caminho = `${(atual && atual.id) || "novos"}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${limpo}`;
-      try {
-        const { error } = await banco.storage.from("moodboard").upload(caminho, arquivo, { cacheControl: "31536000", upsert: false });
-        if (error) throw error;
-        const { data } = banco.storage.from("moodboard").getPublicUrl(caminho);
-        acrescentarFoto(data.publicUrl, caminho);
-        entraram++;
-      } catch (erro) {
-        falhas++;
-        console.error(erro);
-      }
-    }
-    botao.disabled = false;
-    botao.innerHTML = `${P.icone("mais", "ico-p")}Anexar foto`;
-    desenharMoodboard();
-    if (falhas) P.toast(falhas === 1 ? "Uma foto não subiu. Confira se o roteiro.sql foi rodado inteiro." : `${falhas} fotos não subiram.`, "erro");
-    else if (entraram) P.toast(P.plural(entraram, "foto entrou", "fotos entraram") + ". Arraste para posicionar.");
+  function marcarSujo() {
+    sujo = true;
+    const aviso = P.$("#ap-sujo", secao);
+    if (aviso) aviso.hidden = false;
   }
 
-  function colarLinkDeImagem() {
-    const url = prompt("Cole o endereço da imagem (precisa terminar em jpg, png, webp ou gif):", "https://");
-    if (!url) return;
-    if (!/^https?:\/\/.+/i.test(url.trim())) { P.toast("O endereço tem que começar com https://", "erro"); return; }
-    acrescentarFoto(url.trim(), "");
-    desenharMoodboard();
+  function redesenharMantendo(sel, html) {
+    const rolagem = window.scrollY;
+    P.$(sel, secao).innerHTML = html;
+    window.scrollTo(0, rolagem);
   }
 
-  function acrescentarFoto(url, caminho) {
-    const n = moodboard.length;
-    moodboard.push({
-      url, caminho, link: "",
-      x: Math.min(70, 4 + (n % 5) * 17),
-      y: Math.min(60, 6 + Math.floor(n / 5) * 26),
-      z: n + 1
-    });
-    fotoEscolhida = moodboard.length - 1;
-  }
-
-  async function tirarFoto() {
-    if (fotoEscolhida < 0) return;
-    const f = moodboard[fotoEscolhida];
-    if (!confirm("Tirar esta foto do moodboard?")) return;
-    if (f.caminho) {
-      try { await banco.storage.from("moodboard").remove([f.caminho]); } catch (e) { /* o importante é sair do moodboard */ }
-    }
-    moodboard.splice(fotoEscolhida, 1);
-    fotoEscolhida = -1;
-    desenharMoodboard();
-  }
-
-  /* =========================================================
-     SALVAR, COPIAR, GERAR, APAGAR
-     ========================================================= */
-  function lerJanela() {
-    return {
-      marca: $j("#rt-marca").value.trim().slice(0, 200),
-      status: $j("#rt-status").value,
-      cor: $j("#rt-bolinha").dataset.cor || "#a7ebf2",
-      cor_ativa: $j("#rt-cor-ativa").checked,
-      produto: $j("#rt-produto").value.trim().slice(0, 300),
-      categoria: $j("#rt-categoria").value.trim().slice(0, 200),
-      formato: $j("#rt-formato").value,
-      ideia: $j("#rt-ideia").value.trim().slice(0, 4000),
-      duracao_min: $j("#rt-dmin").value.trim().slice(0, 40),
-      duracao_max: $j("#rt-dmax").value.trim().slice(0, 40),
-      campanha_id: $j("#rt-campanha").value || null,
-      roteiro: limparHtml($j("#rt-editor").innerHTML).slice(0, 200000),
-      moodboard,
-      link_ligado: $j("#rt-link-ligado").checked,
-      atualizado_em: new Date().toISOString()
-    };
+  /* ---------- Gravar ---------- */
+  function paraGravar() {
+    const v = {};
+    CAMPOS.forEach((c) => { v[c] = atual[c]; });
+    v.roteiros = atual.roteiros.map((r) => ({
+      ...r,
+      ganchos: r.ganchos.filter((g) => g.fala || g.tela),
+      partes: r.partes.filter((p) => p.fala || p.cena || p.angulo || p.tela)
+    }));
+    v.referencias = atual.referencias.filter((x) => x.url);
+    v.atualizado_em = new Date().toISOString();
+    return v;
   }
 
   async function salvar() {
-    const dados = lerJanela();
-    if (!dados.marca) { P.toast("Escreva o nome da marca lá em cima.", "erro"); $j("#rt-marca").focus(); return; }
-    const botao = $j("#rt-salvar");
-    botao.disabled = true;
-    let erro;
-    if (atual) erro = await P.gravar("roteiros", "atualizar", dados, atual.id);
-    else erro = await P.gravar("roteiros", "inserir", { ...dados, token: tokenNovo || gerarToken() });
-    botao.disabled = false;
-    if (erro) { P.toast(erro.replace("banco.sql", "roteiro.sql"), "erro"); return; }
-    const eraNovo = !atual;
-    P.toast(eraNovo ? "Roteiro criado. O link da marca já está pronto." : "Roteiro salvo.");
-    await carregar();
-    if (eraNovo) {
-      // A lista vem da mais nova para a mais velha, então a primeira é a que acabei de criar
-      if (roteiros.length) { abrirJanela(roteiros[0]); return; }
-    }
-    fecharJanela();
-  }
-
-  async function apagar() {
-    if (!atual) return;
-    if (!confirm(`Apagar o roteiro de "${atual.marca || "sem marca"}"? Isso não tem volta, e o link da marca para de funcionar.`)) return;
-    const caminhos = (atual.moodboard || []).map((f) => f.caminho).filter(Boolean);
-    const erro = await P.gravar("roteiros", "apagar", null, atual.id);
-    if (erro) { P.toast(erro, "erro"); return; }
-    if (caminhos.length) { try { await banco.storage.from("moodboard").remove(caminhos); } catch (e) { /* segue */ } }
-    P.toast("Roteiro apagado.");
-    fecharJanela();
-    await carregar();
-  }
-
-  // Transforma o roteiro em texto puro, com as listas viradas em traços
-  function roteiroEmTexto(html, marca) {
-    const caixa = document.createElement("div");
-    caixa.innerHTML = personalizar(html || "", marca);
-    caixa.querySelectorAll("li").forEach((li) => {
-      const pai = li.parentElement;
-      const marcador = pai && pai.tagName === "OL" ? `${Array.from(pai.children).indexOf(li) + 1}. ` : "- ";
-      li.textContent = marcador + li.textContent;
-    });
-    caixa.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
-    caixa.querySelectorAll("p, div, li, h1, h2, h3, blockquote").forEach((b) => b.append("\n"));
-    return caixa.textContent.replace(/\n{3,}/g, "\n\n").trim();
-  }
-
-  async function copiarTudo() {
-    const d = lerJanela();
-    const campanha = campanhas.find((c) => String(c.id) === String(d.campanha_id));
-    const duracao = [d.duracao_min, d.duracao_max].filter(Boolean).join(" a ");
-    const linhas = [];
-    linhas.push(`MARCA: ${d.marca || "sem marca"}`);
-    if (d.produto) linhas.push(`PRODUTO: ${d.produto}`);
-    if (d.categoria) linhas.push(`CATEGORIA: ${d.categoria}`);
-    if (duracao) linhas.push(`DURAÇÃO PREVISTA: ${duracao}`);
-    if (campanha) linhas.push(`TRABALHO VINCULADO: ${campanha.campanha || campanha.cliente}`);
-    linhas.push(`STATUS: ${d.status}`);
-    linhas.push("");
-    linhas.push("ROTEIRO");
-    linhas.push(roteiroEmTexto(d.roteiro, d.marca) || "(vazio)");
-    if (moodboard.length) {
-      linhas.push("");
-      linhas.push("MOODBOARD");
-      moodboard.forEach((f, i) => linhas.push(`${i + 1}. ${f.link || f.url}`));
-    }
-    const texto = linhas.join("\n");
+    lerEditor();
+    if (!atual.marca) { P.toast("Escreva o nome da marca antes de salvar.", "erro"); P.$("#ap-marca", secao)?.focus(); return false; }
     try {
-      await navigator.clipboard.writeText(texto);
-      P.toast("Roteiro completo copiado.");
+      const v = paraGravar();
+      const consulta = atual.id
+        ? banco.from(TABELA).update(v).eq("id", atual.id).select().single()
+        : banco.from(TABELA).insert(v).select().single();
+      const { data, error } = await consulta;
+      if (error) { P.toast(erroDaTabela(error), "erro"); return false; }
+      const primeiraVez = !atual.id;
+      atual = arrumar(data);
+      const pos = pacotes.findIndex((x) => x.id === atual.id);
+      if (pos >= 0) pacotes.splice(pos, 1);
+      pacotes.unshift(arrumar(data));
+      sujo = false;
+      const rolagem = window.scrollY;
+      desenharEditor();
+      window.scrollTo(0, rolagem);
+      P.toast(primeiraVez ? "Salvo. O link já está pronto aqui do lado." : "Salvo. A página da marca já mostra a mudança, no mesmo link.");
+      return true;
     } catch (e) {
-      P.ver("Copiar roteiro completo", `<p class="mudo" style="margin-bottom:10px">O navegador não deixou copiar sozinho. Selecione tudo aqui e use Ctrl C.</p><textarea readonly style="width:100%;min-height:340px;padding:12px;border:1px solid var(--linha-forte);border-radius:var(--raio-sm)">${P.esc(texto)}</textarea>`);
+      P.toast(erroDaTabela(e), "erro");
+      return false;
     }
   }
 
-  async function gerarParaVarias() {
-    const d = lerJanela();
-    if (!d.roteiro.trim()) { P.toast("Escreva o roteiro primeiro.", "erro"); return; }
-    const comNome = marcasBase.filter((m) => m.nome && !m.exemplo);
-    if (!comNome.length) { P.toast("A sua base de marcas está vazia. Vá na aba Marcas primeiro.", "erro"); return; }
-    const temModelo = /\{\{\s*(marca|nome)\s*\}\}/i.test(d.roteiro);
-
-    const corpo = P.ver("Gerar para várias marcas", `
-      ${temModelo ? "" : `<div class="aviso-suave" style="margin-top:0">${P.icone("alerta", "ico-p")}<span>O seu roteiro não tem <b>{{marca}}</b> em lugar nenhum, então as cópias vão sair todas com o mesmo texto. Se quiser que cada uma chame a marca pelo nome, feche isto, escreva <b>{{marca}}</b> onde o nome deve aparecer, e volte aqui.</span></div>`}
-      <p class="mudo" style="margin:12px 0">Escolha as marcas. Eu crio <b>um roteiro separado para cada uma</b>, com o mesmo texto, o mesmo moodboard e a mesma cor. Você ajusta cada um depois se quiser.</p>
-      <div class="grupo-botoes" style="margin-bottom:10px">
-        <button class="botao" type="button" data-todas>Marcar todas</button>
-        <button class="botao" type="button" data-nenhuma>Desmarcar todas</button>
-      </div>
-      <div class="tabela-rolagem" style="max-height:38vh;border:1px solid var(--linha);border-radius:var(--raio-sm)">
-        <table class="tabela"><tbody>${comNome.map((m) => `
-          <tr><td class="col-marcar"><input type="checkbox" data-marca="${P.esc(m.nome)}"></td>
-          <td><b>${P.esc(m.nome)}</b></td>
-          <td class="curta">${m.nicho ? P.pilula(m.nicho, "ciano") : ""}</td></tr>`).join("")}</tbody></table>
-      </div>
-      <div class="grupo-botoes" style="margin-top:14px;justify-content:flex-end">
-        <button class="botao" type="button" data-cancelar>Cancelar</button>
-        <button class="botao botao-principal" type="button" data-gerar>Gerar</button>
-      </div>`);
-
-    corpo.onclick = async (e) => {
-      if (e.target.closest("[data-cancelar]")) { P.fecharVer(); return; }
-      if (e.target.closest("[data-todas]")) { P.$$("[data-marca]", corpo).forEach((c) => { c.checked = true; }); return; }
-      if (e.target.closest("[data-nenhuma]")) { P.$$("[data-marca]", corpo).forEach((c) => { c.checked = false; }); return; }
-      const botao = e.target.closest("[data-gerar]");
-      if (!botao) return;
-      const escolhidas = P.$$("[data-marca]", corpo).filter((c) => c.checked).map((c) => c.dataset.marca);
-      if (!escolhidas.length) { P.toast("Escolha pelo menos uma marca."); return; }
-      if (!confirm(`Vou criar ${P.plural(escolhidas.length, "roteiro novo", "roteiros novos")}, um para cada marca escolhida. Pode ir?`)) return;
-      botao.disabled = true;
-      botao.textContent = "Gerando...";
-      // Cada cópia ganha o link dela, nunca o mesmo link de outra
-      const copias = escolhidas.map((nome) => {
-        const c = { ...d, marca: nome, token: gerarToken() };
-        delete c.atualizado_em;
-        return c;
-      });
-      const erro = await P.gravar("roteiros", "inserir", copias);
-      botao.disabled = false;
-      botao.textContent = "Gerar";
-      if (erro) { P.toast(erro, "erro"); return; }
-      P.fecharVer();
-      fecharJanela();
-      await carregar();
-      P.toast(`${P.plural(escolhidas.length, "roteiro criado", "roteiros criados")}, um por marca.`);
-    };
+  async function atualizarSoIsto(valores, msg) {
+    const erro = await P.gravar(TABELA, "atualizar", valores, atual.id);
+    if (erro) { P.toast(erro.replace(/banco\.sql/g, "aprovacao.sql"), "erro"); return false; }
+    Object.assign(atual, valores);
+    const naLista = pacotes.find((x) => x.id === atual.id);
+    if (naLista) Object.assign(naLista, valores);
+    P.$("#ap-lado", secao).innerHTML = htmlLado();
+    if (msg) P.toast(msg);
+    return true;
   }
 
-  /* ---------- Monta a janela uma vez, quando a aba carrega ---------- */
-  function montarJanela() {
-    const janela = P.$("#janela-roteiro");
-    if (!janela || janela.innerHTML.trim()) return;
-    janela.innerHTML = `
-      <form id="rt-form" novalidate>
-        <div class="rt-topo">
-          <input id="rt-marca" class="rt-titulo" type="text" placeholder="Marca" maxlength="200" aria-label="Marca">
-          <button class="botao botao-icone" type="button" data-fechar aria-label="Fechar">${P.icone("x")}</button>
-        </div>
-        <h2 class="sr" id="rt-titulo-janela">Novo roteiro</h2>
-        <div class="janela-corpo">
-          <div class="rt-linha3">
-            <div class="campo">
-              <label for="rt-status">Status</label>
-              <select id="rt-status">${STATUS.map(([n]) => `<option value="${P.esc(n)}">${P.esc(n)}</option>`).join("")}</select>
-            </div>
-            <div class="campo">
-              <label>Visualização</label>
-              <div class="rt-visu"><span id="rt-visu-texto" class="mudo">Ainda não visualizado pela marca.</span>
-              <button class="botao botao-icone" type="button" id="rt-recarregar" title="Conferir agora se a marca abriu" aria-label="Conferir agora se a marca abriu">${P.icone("recarregar")}</button></div>
-            </div>
-            <div class="campo">
-              <label>Cor da marca</label>
-              <div class="rt-cor">
-                <label class="rt-check"><input type="checkbox" id="rt-cor-ativa"> Personalizar</label>
-                <button class="rt-bolinha" type="button" id="rt-bolinha" title="Escolher a cor da marca" aria-label="Escolher a cor da marca" disabled></button>
-              </div>
-            </div>
-          </div>
+  async function copiar(o) {
+    const link = endereco(o);
+    try { await navigator.clipboard.writeText(link); } catch (e) { prompt("Copie o link:", link); return; }
+    if (o.status === "Rascunho") {
+      const erro = await P.gravar(TABELA, "atualizar", { status: "Enviado" }, o.id);
+      if (!erro) {
+        o.status = "Enviado";
+        if (atual && atual.id === o.id) { atual.status = "Enviado"; const sel = P.$("#ap-status", secao); if (sel) sel.value = "Enviado"; }
+        P.toast("Link copiado. Marquei como Enviado.");
+        if (!atual) desenharLista();
+        return;
+      }
+    }
+    P.toast("Link copiado.");
+  }
 
-          <div class="rt-linha3">
-            <div class="campo"><label for="rt-produto">Produto</label><input id="rt-produto" type="text" maxlength="300"></div>
-            <div class="campo"><label for="rt-campanha">Trabalho vinculado</label><select id="rt-campanha"></select></div>
-            <div class="campo">
-              <label for="rt-dmin">Duração prevista</label>
-              <div class="rt-duracao">
-                <input id="rt-dmin" type="text" placeholder="Ex: 20s" maxlength="40" aria-label="Duração mínima">
-                <span class="mudo">a</span>
-                <input id="rt-dmax" type="text" placeholder="Ex: 30s" maxlength="40" aria-label="Duração máxima">
-              </div>
-            </div>
-          </div>
+  async function duplicar(o) {
+    const copia = {};
+    CAMPOS.forEach((c) => { copia[c] = JSON.parse(JSON.stringify(o[c] ?? null)); });
+    copia.status = "Rascunho";
+    copia.roteiros = lista(copia.roteiros).map((r) => ({ ...r, id: novoId() }));
+    copia.atualizado_em = new Date().toISOString();
+    try {
+      const { data, error } = await banco.from(TABELA).insert(copia).select().single();
+      if (error) { P.toast(erroDaTabela(error), "erro"); return; }
+      pacotes.unshift(arrumar(data));
+      abrirEditor(data);
+      P.toast("Cópia criada, com link novo e sem as respostas da outra marca.");
+    } catch (e) { P.toast(erroDaTabela(e), "erro"); }
+  }
 
-          <div class="rt-linha2">
-            <div class="campo">
-              <label for="rt-categoria">Categoria</label>
-              <input id="rt-categoria" type="text" list="rt-categorias" placeholder="Ex: Conteúdo para o meu perfil" maxlength="200">
-              <datalist id="rt-categorias">${CATEGORIAS.map((c) => `<option value="${P.esc(c)}">`).join("")}</datalist>
-            </div>
-            <div class="campo">
-              <label for="rt-formato">Formato de conteúdo</label>
-              <select id="rt-formato"><option value="">Escolher</option>${FORMATOS.map((f) => `<option value="${P.esc(f)}">${P.esc(f)}</option>`).join("")}</select>
-              <span class="campo-ajuda">Aparece na etiqueta do cabeçalho, junto com a duração.</span>
-            </div>
-          </div>
+  async function apagar(o) {
+    if (!confirm(`Apagar o link de roteiros de "${o.marca || "sem marca"}"? O link para de funcionar e as respostas da marca somem. Isso não tem volta.`)) return;
+    const erro = await P.gravar(TABELA, "apagar", null, o.id);
+    if (erro) { P.toast(erro, "erro"); return; }
+    pacotes = pacotes.filter((x) => x.id !== o.id);
+    respostas = respostas.filter((r) => r.aprovacao_id !== o.id);
+    atualizarSino();
+    P.toast("Apagado.");
+    desenharLista();
+  }
 
-          <div class="campo">
-            <label for="rt-ideia">Ideia de conteúdo</label>
-            <textarea id="rt-ideia" rows="4" maxlength="4000" placeholder="Um resumo curto do objetivo desta campanha. Ex: mostrar a textura do produto e fechar com urgência para as novas vagas."></textarea>
-            <span class="campo-ajuda">Este resumo abre a página que a marca recebe. Se escrever uma linha começando com <b>Detalhes:</b>, ela vira uma etiqueta separada, como na sua referência.</span>
-          </div>
+  /* ---------- Fotos: logo e referências ---------- */
+  async function subirImagem(arquivo) {
+    if (!/^image\//.test(arquivo.type)) { P.toast("Escolha uma imagem.", "erro"); return null; }
+    if (arquivo.size > 8 * 1024 * 1024) { P.toast("Imagem muito grande. O limite é 8 MB.", "erro"); return null; }
+    const ext = (arquivo.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 5) || "jpg";
+    const caminho = `aprovacao/${atual.id || "novo"}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const { error } = await banco.storage.from("moodboard").upload(caminho, arquivo, { cacheControl: "31536000", upsert: false });
+    if (error) { P.toast("Não consegui subir a imagem agora. Tente de novo.", "erro"); return null; }
+    const { data } = banco.storage.from("moodboard").getPublicUrl(caminho);
+    return { url: data.publicUrl, caminho };
+  }
 
-          <div class="rt-bloco">
-            <label class="rt-rotulo" for="rt-editor">Roteiro</label>
-            <div class="rt-barra" id="rt-barra" role="toolbar" aria-label="Formatar o texto">
-              <button class="rt-bt" type="button" data-cmd="bold" title="Negrito" aria-label="Negrito"><b>B</b></button>
-              <button class="rt-bt" type="button" data-cmd="italic" title="Itálico" aria-label="Itálico"><i>I</i></button>
-              <button class="rt-bt" type="button" data-cmd="underline" title="Sublinhado" aria-label="Sublinhado"><u>S</u></button>
-              <span class="rt-sep"></span>
-              <select class="rt-sel" id="rt-fonte" aria-label="Fonte">${FONTES.map(([v, n]) => `<option value="${P.esc(v)}">${P.esc(n)}</option>`).join("")}</select>
-              <select class="rt-sel" id="rt-tamanho" aria-label="Tamanho do texto">${TAMANHOS.map(([v, n]) => `<option value="${P.esc(v)}">${P.esc(n)}</option>`).join("")}</select>
-              <span class="rt-sep"></span>
-              <button class="rt-bt" type="button" data-cmd="insertUnorderedList" title="Lista com traço" aria-label="Lista com traço">- Lista</button>
-              <button class="rt-bt" type="button" data-cmd="insertOrderedList" title="Lista numerada" aria-label="Lista numerada">1. Lista</button>
-              <span class="rt-sep"></span>
-              <button class="rt-bt rt-bt-cor" type="button" data-cmd="cor" title="Cor do texto" aria-label="Cor do texto"><span class="rt-letra">A</span></button>
-              <button class="rt-bt rt-bt-destaque" type="button" data-cmd="destaque" title="Cor de destaque" aria-label="Cor de destaque">${P.icone("caneta", "ico-p")}</button>
-              <span class="rt-sep"></span>
-              <button class="rt-bt" type="button" data-cmd="link" title="Inserir link" aria-label="Inserir link">${P.icone("link", "ico-p")}</button>
-              <button class="rt-bt" type="button" data-cmd="justifyLeft" title="Alinhar à esquerda" aria-label="Alinhar à esquerda">${P.icone("al-esq", "ico-p")}</button>
-              <button class="rt-bt" type="button" data-cmd="justifyCenter" title="Centralizar" aria-label="Centralizar">${P.icone("al-centro", "ico-p")}</button>
-              <button class="rt-bt" type="button" data-cmd="justifyRight" title="Alinhar à direita" aria-label="Alinhar à direita">${P.icone("al-dir", "ico-p")}</button>
-              <button class="rt-bt" type="button" data-cmd="removeFormat" title="Tirar a formatação" aria-label="Tirar a formatação">Limpar</button>
-            </div>
-            <div class="rt-editor vazio" id="rt-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Texto do roteiro" data-dica="Escreva seu roteiro aqui... gancho, desenvolvimento, CTA"></div>
-            <p class="campo-ajuda">A marca vê isso no link de aprovação. Onde você escrever <b>{{marca}}</b>, entra o nome da marca sozinho.</p>
-            <div class="rt-dica">
-              <b>Como virar cenas na página da marca</b>
-              <p>Comece cada bloco com uma linha em <b>negrito</b>, por exemplo <b>GANCHO</b>, <b>PROBLEMA</b>, <b>SOLUÇÃO</b>, <b>CTA</b>. Cada bloco desses vira uma cena numerada.</p>
-              <p>Se escrever um tempo nessa mesma linha, como <b>0-5s</b>, ele aparece no canto direito da cena.</p>
-              <p>Dentro do bloco, linhas começando com <b>Narração:</b>, <b>Cena:</b> ou <b>Detalhes:</b> viram as etiquetas pequenas.</p>
-              <p class="mudo">Sem nenhuma linha em negrito, a página mostra o roteiro inteiro num bloco só.</p>
-            </div>
-          </div>
+  async function aoMudar(e) {
+    const el = e.target;
+    if (el.dataset.apSubir) {
+      lerEditor();
+      const arquivos = [...el.files];
+      el.value = "";
+      if (!arquivos.length) return;
+      P.toast(arquivos.length > 1 ? `Subindo ${arquivos.length} imagens...` : "Subindo a imagem...");
+      if (el.dataset.apSubir === "logo") {
+        const r = await subirImagem(arquivos[0]);
+        if (!r) return;
+        atual.logo_url = r.url;
+        marcarSujo();
+        desenharEditor();
+        P.toast("Logo pronto. Clique em Salvar.");
+      } else {
+        for (const arquivo of arquivos) {
+          const r = await subirImagem(arquivo);
+          if (r) atual.referencias.push({ tipo: "imagem", url: r.url, caminho: r.caminho, titulo: traduzivel("") });
+        }
+        marcarSujo();
+        redesenharMantendo("#ap-refs", htmlRefs());
+        P.toast("Imagens prontas. Clique em Salvar.");
+      }
+      return;
+    }
+    if (!atual || !el.closest(".oc-editor")) return;
+    marcarSujo();
+    // Escolheu uma marca da base: sugere o nome certinho
+    if (el.dataset.c === "marca") P.$("#ap-nome", secao).textContent = el.value.trim() || "Novo link de roteiros";
+    if (el.dataset.c === "ritmo") { lerEditor(); redesenharMantendo("#ap-roteiros", htmlRoteiros()); }
+  }
 
-          <div class="rt-bloco rt-bloco-mood">
-            <label class="rt-rotulo">Moodboard geral <span class="mudo pequeno" id="rt-mood-conta"></span></label>
-            <p class="campo-ajuda">Arraste as fotos para posicionar como quiser, pode sobrepor, como numa colagem. Todas ficam do mesmo tamanho, não importa quantas você adicionar.</p>
-            <div class="rt-palco" id="rt-palco"></div>
-            <div class="grupo-botoes" style="margin-top:10px">
-              <button class="botao" type="button" id="rt-anexar">${P.icone("mais", "ico-p")}Anexar foto</button>
-              <button class="botao" type="button" id="rt-colar-link">${P.icone("link", "ico-p")}Colar link de imagem</button>
-              <input type="file" id="rt-arquivo" accept="image/*" multiple hidden>
-            </div>
-            <div class="rt-foto-painel" id="rt-foto-painel" hidden>
-              <label for="rt-foto-link">Link do produto desta foto</label>
-              <div class="rt-foto-linha">
-                <input id="rt-foto-link" type="url" placeholder="https://loja.com/o-produto">
-                <button class="botao" type="button" id="rt-foto-abrir">${P.icone("link", "ico-p")}Abrir</button>
-                <button class="botao botao-perigo" type="button" id="rt-foto-tirar">${P.icone("lixo", "ico-p")}Tirar do moodboard</button>
-              </div>
-              <span class="campo-ajuda">No link de aprovação, a marca clica na foto e vai direto para o produto.</span>
-            </div>
-          </div>
+  /* ---------- Digitação: marca alteração e atualiza o tempo de fala ---------- */
+  function aoDigitar(e) {
+    const el = e.target;
+    if (el.id === "ap-busca") {
+      busca = el.value.trim();
+      const pos = el.selectionStart;
+      desenharLista();
+      const nova = P.$("#ap-busca", secao);
+      nova.focus();
+      nova.setSelectionRange(pos, pos);
+      return;
+    }
+    if (!atual || !el.closest(".oc-editor")) return;
+    marcarSujo();
+    if (el.dataset.c === "marca") P.$("#ap-nome", secao).textContent = el.value.trim() || "Novo link de roteiros";
+    if (el.dataset.rc === "titulo") P.$("[data-nome-rot]", el.closest("details")).textContent = el.value.trim() || "Roteiro sem nome";
+    if (el.dataset.gc === "fala" || el.dataset.pc === "fala") {
+      const linha = el.closest("[data-g], [data-p]");
+      const s = segundos(el.value, atual.ritmo);
+      P.$("[data-tempo]", linha).textContent = s ? `≈ ${s} s` : "";
+      const card = el.closest("details[data-rot]");
+      const primeiro = P.$("[data-g] [data-gc=fala]", card);
+      const total = segundos(primeiro && primeiro.value, atual.ritmo) + P.$$("[data-pc=fala]", card).reduce((soma, x) => soma + segundos(x.value, atual.ritmo), 0);
+      P.$("[data-total-rot]", card).textContent = total ? `≈ ${total} s` : "";
+    }
+  }
 
-          <div class="rt-bloco" id="rt-coment-bloco" hidden>
-            <label class="rt-rotulo">Comentários da marca <span class="mudo pequeno" id="rt-coment-conta"></span></label>
-            <div id="rt-coment-lista"></div>
-          </div>
+  /* ---------- Cliques ---------- */
+  async function aoClicar(e) {
+    const f = e.target.closest("[data-ap-filtro]");
+    if (f) { filtro = f.dataset.apFiltro; desenharLista(); return; }
 
-          <div class="rt-link-caixa" id="rt-link-caixa" hidden>
-            <label class="rt-rotulo">Link de aprovação</label>
-            <label class="rt-check"><input type="checkbox" id="rt-link-ligado" checked> Link ligado</label>
-            <p class="rt-link-texto" id="rt-link-texto"></p>
-            <div class="aviso-suave" id="rt-link-aviso" hidden style="margin-top:0">${P.icone("alerta", "ico-p")}<span>Este já é o link deste roteiro. Ele começa a funcionar assim que você clicar em <b>Salvar</b>.</span></div>
-            <div class="grupo-botoes">
-              <button class="botao" type="button" id="rt-copiar-link">${P.icone("baixar", "ico-p")}Copiar link</button>
-              <button class="botao" type="button" id="rt-abrir-link">${P.icone("olho", "ico-p")}Ver como a marca vê</button>
-            </div>
-            <span class="campo-ajuda">Só quem tem este link consegue abrir. Ele não aparece no seu site nem no Google. Quando você abre com o painel logado, não conta como visualização da marca.</span>
-          </div>
-        </div>
+    const ling = e.target.closest("[data-ap-lingua]");
+    if (ling) { lerEditor(); lingua = ling.dataset.apLingua; desenharEditor(); return; }
 
-        <div class="janela-rodape">
-          <button class="botao botao-perigo" type="button" id="rt-apagar" hidden>${P.icone("lixo", "ico-p")}Apagar</button>
-          <button class="botao" type="button" id="rt-copiar">${P.icone("baixar", "ico-p")}Copiar roteiro completo</button>
-          <button class="botao" type="button" id="rt-varias">${P.icone("marcas", "ico-p")}Gerar para várias marcas</button>
-          <button class="botao" type="button" data-fechar>Cancelar</button>
-          <button class="botao botao-principal" type="submit" id="rt-salvar">Salvar</button>
-        </div>
-      </form>`;
-    prepararArrastoDaFoto(P.$("#rt-palco", janela));
-    P.$("#rt-palco", janela).addEventListener("click", (e) => {
-      if (!e.target.closest("[data-foto]")) { fotoEscolhida = -1; desenharMoodboard(); }
-    });
+    const botao = e.target.closest("[data-ap]");
+    if (!botao) {
+      const cartao = e.target.closest("[data-ap-abrir]");
+      if (cartao && !e.target.closest("a, button")) {
+        const o = pacotes.find((x) => x.id === cartao.dataset.apAbrir);
+        if (o) abrirEditor(o);
+      }
+      return;
+    }
+    // Botões dentro do <summary> não podem abrir e fechar o roteiro
+    if (botao.closest("summary")) e.preventDefault();
+    const acao = botao.dataset.ap;
+    const doId = () => pacotes.find((x) => x.id === botao.dataset.id);
+    const i = Number(botao.dataset.i);
+    const ri = Number(botao.dataset.r);
+
+    if (acao === "novo") return novo();
+    if (acao === "copiar-lista") return doId() && copiar(doId());
+    if (acao === "duplicar-lista") return doId() && duplicar(doId());
+    if (acao === "apagar-lista") return doId() && apagar(doId());
+
+    if (!atual) return;
+    if (acao === "voltar") {
+      if (sujo && !confirm("Você tem alterações que não foram salvas. Sair mesmo assim?")) return;
+      return carregar();
+    }
+    if (acao === "salvar") return salvar();
+    if (acao === "duplicar") { if (sujo && !(await salvar())) return; return duplicar(atual); }
+    if (acao === "ver") {
+      const janela = window.open("about:blank", "_blank");
+      if (sujo || !atual.id) { if (!(await salvar())) { if (janela) janela.close(); return; } }
+      if (janela) janela.location = paginaDaMarca(atual);
+      return;
+    }
+    if (acao === "copiar") return copiar(atual);
+    if (acao === "ligar") return atualizarSoIsto({ link_ligado: !atual.link_ligado }, atual.link_ligado ? "Link desligado." : "Link no ar.");
+    if (acao === "token") {
+      if (!confirm("Gerar um link novo? O link antigo para de funcionar na hora, inclusive para quem já recebeu.")) return;
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      return atualizarSoIsto({ token: [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("") }, "Link novo gerado. O antigo parou de funcionar.");
+    }
+    if (acao === "tirar-logo") { lerEditor(); atual.logo_url = ""; marcarSujo(); return desenharEditor(); }
+
+    if (acao === "responder") {
+      const original = respostas.find((r) => r.id === botao.dataset.id);
+      const texto = prompt(`Sua resposta para ${original.nome || "a marca"} (aparece na página dela):`);
+      if (!texto || !texto.trim()) return;
+      try {
+        const { data, error } = await banco.from(RESPOSTAS).insert({
+          aprovacao_id: atual.id, roteiro_id: original.roteiro_id, tipo: "resposta", trecho: original.trecho,
+          responde_a: original.id, nome: "Alanna", texto: texto.trim().slice(0, 2000), lido: true
+        }).select().single();
+        if (error) { P.toast(erroDaTabela(error), "erro"); return; }
+        respostas.push(data);
+        P.$("#ap-lado", secao).innerHTML = htmlLado();
+        P.toast("Resposta enviada. Ela aparece embaixo do comentário, na página da marca.");
+      } catch (erro) { P.toast(erroDaTabela(erro), "erro"); }
+      return;
+    }
+    if (acao === "apagar-evento") {
+      const r = respostas.find((x) => x.id === botao.dataset.id);
+      const pergunta = r.tipo === "aprovou" ? "Desfazer esta aprovação? O roteiro volta a ficar aberto para a marca escolher e aprovar." : "Apagar isto? A marca também deixa de ver.";
+      if (!confirm(pergunta)) return;
+      const erro = await P.gravar(RESPOSTAS, "apagar", null, r.id);
+      if (erro) { P.toast(erro, "erro"); return; }
+      respostas = respostas.filter((x) => x.id !== r.id && x.responde_a !== r.id);
+      lerEditor();
+      desenharEditor();
+      P.toast(r.tipo === "aprovou" ? "Aprovação desfeita." : "Apagado.");
+      return;
+    }
+
+    // Itens que se repetem
+    const m = acao.match(/^(add|del|sobe|desce|dup)-(roteiro|gancho|parte|ref)$/);
+    if (!m) return;
+    const [, verbo, tipo] = m;
+    if (verbo === "del" && !confirm(tipo === "roteiro" ? "Apagar este roteiro inteiro?" : "Apagar este item?")) return;
+    lerEditor();
+    let xs;
+    if (tipo === "roteiro") xs = atual.roteiros;
+    if (tipo === "gancho") xs = atual.roteiros[ri].ganchos;
+    if (tipo === "parte") xs = atual.roteiros[ri].partes;
+    if (tipo === "ref") xs = atual.referencias;
+    if (verbo === "add") {
+      const novoItem = { roteiro: roteiroVazio, gancho: () => ({ fala: "", tela: "" }), parte: () => ({ etapa: "", fala: "", cena: "", angulo: "", tela: "", obrigatoria: false }),
+        ref: () => ({ tipo: "link", url: "", caminho: "", titulo: traduzivel("") }) }[tipo]();
+      xs.push(novoItem);
+      if (tipo === "roteiro") abertos.add(novoItem.id);
+    }
+    if (verbo === "del") xs.splice(i, 1);
+    if (verbo === "dup") { const copia = JSON.parse(JSON.stringify(xs[i])); if (tipo === "roteiro") { copia.id = novoId(); abertos.add(copia.id); } xs.splice(i + 1, 0, copia); }
+    if (verbo === "sobe" && i > 0) [xs[i - 1], xs[i]] = [xs[i], xs[i - 1]];
+    if (verbo === "desce" && i < xs.length - 1) [xs[i + 1], xs[i]] = [xs[i], xs[i + 1]];
+    if (tipo === "ref") redesenharMantendo("#ap-refs", htmlRefs()); else redesenharMantendo("#ap-roteiros", htmlRoteiros());
+    marcarSujo();
   }
 })();
