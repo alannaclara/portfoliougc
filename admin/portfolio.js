@@ -11,7 +11,10 @@
   // "comida" continua sendo a chave de Gastronomia & Bebidas, para os vídeos antigos não perderem o nicho.
   const NICHOS = { beleza: "Beleza", comida: "Gastronomia & Bebidas", tech: "Tech", casa: "Casa & Decoração" };
   // Tipo de vídeo (ângulo): aparece no site embaixo do nome de cada vídeo, ex.: "Beleza · Review"
-  const FORMATOS = ["Review", "Problema × solução", "Tutorial", "Unboxing", "Antes e depois", "Rotina", "Depoimento", "Trend", "Storytelling", "Anúncio", "Publicação no perfil", "Personagem", "Dupla criativa", "Vlog", "Contraste", "Falando com a câmera", "TikTok Shop", "Sensorial", "POV"];
+  const FORMATOS = ["Review", "Problema × solução", "Tutorial", "Unboxing", "Antes e depois", "Rotina", "Depoimento", "Trend", "Storytelling", "Anúncio", "Publicação no perfil", "Personagem", "Dupla criativa", "Vlog", "Contraste", "Falando com a câmera", "TikTok Shop", "Sensorial", "POV",
+    "Câmera + b-roll", "Falado + b-roll gravado na rua", "Lo-fi na rotina de quem assiste", "O produto na rua", "Entrevista de rua",
+    "Entrevista de rua com o produto", "Review com vários ângulos", "Tutorial com tela", "Clipe de podcast", "Esquete", "Quebra de padrão",
+    "Vale o preço?", "Lista", "Comparativo", "Um dia com o produto", "Tela verde"];
 
   let secao = null;
   let videos = [];
