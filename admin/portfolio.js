@@ -176,7 +176,8 @@
     temNoFunil = !rm.dados.length || "no_funil" in rm.dados[0];
     if (!temNoFunil) P.avisar(avisos, "Os recados do site ainda não têm a chavinha que separa eles das marcas. Rode o arquivo leads.sql no SQL Editor do Supabase. Até lá eles aparecem aqui e também na aba Marcas.");
     leads = rm.dados.filter(ehRecado);
-    const visitas = rs.dados.filter((v) => v.data && new Date(v.data) >= inicio);
+    // A página de links tem os números dela na aba Cupons: aqui fica só o portfólio
+    const visitas = rs.dados.filter((v) => v.data && new Date(v.data) >= inicio && !/\/links(\/|\/index\.html)?$/i.test(String(v.pagina || "")));
     desenharRecados();
     desenharNumeros(visitas);
     desenharGrafico(visitas);
