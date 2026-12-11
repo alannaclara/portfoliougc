@@ -405,6 +405,88 @@ document.querySelectorAll(".botao-email").forEach((link) => {
   });
 });
 
+/* =========================================================
+   VISITAS E CLIQUES
+   Para a aba Cupons do painel mostrar quantas pessoas abriram esta
+   página e em qual botão cada uma clicou. Grava nas mesmas tabelas
+   do portfólio (visitas e video_cliques), com o endereço desta
+   página, e sem nada da pessoa: nem nome, nem e-mail, nem IP.
+   Os cliques têm o código começando por "botao:", então nunca se
+   misturam com os vídeos mais assistidos do portfólio.
+   As suas visitas, com o painel logado neste navegador, não contam.
+   ========================================================= */
+const CABECALHO = { apikey: CHAVE, Authorization: "Bearer " + CHAVE };
+const PAGINA = (location.pathname || "/").slice(0, 300);
+
+// De onde a pessoa veio. Dentro do Instagram e do TikTok o navegador
+// quase nunca conta o endereço anterior, então olho também o próprio app.
+function deOndeVeio() {
+  const params = new URLSearchParams(location.search);
+  const utm = String(params.get("utm_source") || params.get("ref") || "").toLowerCase();
+  let host = "";
+  try { host = document.referrer ? new URL(document.referrer).hostname.replace(/^www\./, "") : ""; } catch (erro) { host = ""; }
+  const app = navigator.userAgent || "";
+  const fonte = utm || (host === location.hostname ? "" : host);
+  if (fonte.includes("instagram") || fonte === "ig" || (!utm && /Instagram/i.test(app))) return "Instagram";
+  if (fonte.includes("tiktok") || (!utm && /musical_ly|Bytedance|TikTok/i.test(app))) return "TikTok";
+  if (fonte.includes("whatsapp") || fonte.includes("wa.me") || (!utm && /WhatsApp/i.test(app))) return "WhatsApp";
+  if (fonte.includes("google")) return "Google";
+  if (!fonte) return host === location.hostname ? "Seu site" : "Direto";
+  return fonte.slice(0, 100);
+}
+
+function ehVisitante() {
+  if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === "file:") return false;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      if (/^sb-.+-auth-token$/.test(localStorage.key(i))) return false; // você logada no painel
+    }
+  } catch (erro) { /* sem acesso ao armazenamento: conta normal */ }
+  return true;
+}
+
+function gravar(tabela, dados) {
+  if (!ehVisitante()) return;
+  try {
+    fetch(BANCO + "/rest/v1/" + tabela, {
+      method: "POST",
+      headers: { ...CABECALHO, "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify(dados),
+      keepalive: true // o clique abre outro app: assim o registro chega mesmo saindo da página
+    }).catch(() => {});
+  } catch (erro) { /* se não der, a página continua normal */ }
+}
+
+function registrarClique(botao, nome) {
+  gravar("video_cliques", {
+    video: ("botao:" + botao).slice(0, 300),
+    titulo: String(nome || "").trim().slice(0, 200),
+    pagina: PAGINA
+  });
+}
+
+gravar("visitas", { pagina: PAGINA, origem: deOndeVeio().slice(0, 300) });
+
+// Os botões fixos: o código diz qual foi, o nome é o que aparece no painel
+document.querySelector(".botao-principal").addEventListener("click", () => registrarClique("whatsapp", "Receber meu portfólio no WhatsApp"));
+document.querySelector(".botoes .botao-email").addEventListener("click", () => registrarClique("email", "Falar comigo por e-mail"));
+document.querySelectorAll(".redes a").forEach((link) => {
+  link.addEventListener("click", () => {
+    if (link.classList.contains("botao-email")) registrarClique("email-icone", "Ícone do e-mail");
+    else if (link.href.includes("instagram")) registrarClique("instagram", "Ícone do Instagram");
+    else if (link.href.includes("tiktok")) registrarClique("tiktok", "Ícone do TikTok");
+  });
+});
+
+// Os cupons: anota o nome da marca, porque duas marcas podem ter o mesmo código
+document.getElementById("cupons").addEventListener("click", (e) => {
+  const cupom = e.target.closest(".cupom");
+  if (!cupom) return;
+  const marca = cupom.querySelector(".cupom-marca")?.textContent;
+  if (e.target.closest(".copiar")) registrarClique("copiar", marca);
+  else if (e.target.closest(".cupom-loja")) registrarClique("loja", marca);
+});
+
 document.getElementById("ano").textContent = new Date().getFullYear();
 </script>
 
