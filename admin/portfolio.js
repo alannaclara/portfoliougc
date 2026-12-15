@@ -14,7 +14,8 @@
   const FORMATOS = ["Review", "Problema × solução", "Tutorial", "Unboxing", "Antes e depois", "Rotina", "Depoimento", "Trend", "Storytelling", "Anúncio", "Publicação no perfil", "Personagem", "Dupla criativa", "Vlog", "Contraste", "Falando com a câmera", "TikTok Shop", "Sensorial", "POV",
     "Câmera + b-roll", "Falado + b-roll gravado na rua", "Lo-fi na rotina de quem assiste", "O produto na rua", "Entrevista de rua",
     "Entrevista de rua com o produto", "Review com vários ângulos", "Tutorial com tela", "Clipe de podcast", "Esquete", "Quebra de padrão",
-    "Vale o preço?", "Lista", "Comparativo", "Um dia com o produto", "Tela verde"];
+    "Vale o preço?", "Lista", "Comparativo", "Um dia com o produto", "Tela verde",
+    "Falado com a tela animada"];
 
   let secao = null;
   let videos = [];
