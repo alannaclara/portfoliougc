@@ -15,7 +15,7 @@
     "Câmera + b-roll", "Falado + b-roll gravado na rua", "Lo-fi na rotina de quem assiste", "O produto na rua", "Entrevista de rua",
     "Entrevista de rua com o produto", "Review com vários ângulos", "Tutorial com tela", "Clipe de podcast", "Esquete", "Quebra de padrão",
     "Vale o preço?", "Lista", "Comparativo", "Um dia com o produto", "Tela verde",
-    "Falado com a tela animada", "Narração com b-roll", "Unboxing com narração"];
+    "Falado com a tela animada", "Narração com b-roll", "Unboxing com narração", "Review com narração"];
 
   let secao = null;
   let videos = [];
