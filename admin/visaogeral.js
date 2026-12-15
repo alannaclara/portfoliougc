@@ -4,7 +4,8 @@
    Três partes:
      1. Visão geral    o retrato de agora, com os gráficos do mês
      2. Relatório do mês  este mês contra o mês passado, e o que fazer
-     3. Concorrência   as outras creators, a partir da aba Transcrição
+     3. Concorrência   as outras creators, buscadas sozinhas pela Meta,
+                       e os vídeos delas que você transcreveu
 
    Regra da casa: nada aqui é opinião solta. Cada frase mostra a conta
    que a gerou, e quando não há post suficiente para concluir, a aba
@@ -31,6 +32,15 @@
   let dias = [];
   let conta = null;
   let rivais = [];
+  let concorrentes = [];       // os perfis acompanhados (o seu também, com eu = true)
+  let cPosts = [];             // os posts deles, com views, curtidas e comentários
+  let cDias = [];              // os seguidores de cada um em cada busca
+  let semTabelaConc = false;   // falta rodar o concorrencia.sql
+  let conexao = null;          // a conexão com o Facebook, contada pela função
+  let buscandoConexao = false;
+  let mostrarConectar = false;
+  let rPeriodo = 30;
+  let rPerfil = "";
 
   /* ---------- Contas ---------- */
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -98,6 +108,11 @@
         desenhar();
       });
       s.addEventListener("click", aoClicar);
+      s.addEventListener("submit", (e) => {
+        if (e.target.id !== "vg-novo-perfil") return;
+        e.preventDefault();
+        acompanhar(e.target);
+      });
       await carregar();
     },
     async aoMostrar() { await carregar(); }
@@ -106,12 +121,20 @@
   async function carregar() {
     const avisos = P.$(".avisos", secao);
     P.limparAvisos(avisos);
-    const [rp, rd, rc, rt] = await Promise.all([
+    const [rp, rd, rc, rt, rcc, rcp, rcd] = await Promise.all([
       P.lerSeguro("instagram_posts", (q) => q.order("postado_em", { ascending: false })),
       P.lerSeguro("instagram_dias", (q) => q.order("dia", { ascending: true })),
       P.lerSeguro("configuracoes", (q) => q.eq("chave", "instagram_conta")),
-      P.lerSeguro("transcricoes", (q) => q.eq("de_quem", "outra").order("created_at", { ascending: false }))
+      P.lerSeguro("transcricoes", (q) => q.eq("de_quem", "outra").order("created_at", { ascending: false })),
+      P.lerSeguro("concorrentes", (q) => q.order("criado_em", { ascending: true })),
+      P.lerSeguro("concorrentes_posts", (q) => q.order("postado_em", { ascending: false }).limit(5000)),
+      P.lerSeguro("concorrentes_dias", (q) => q.order("dia", { ascending: true }).limit(5000))
     ]);
+    // Sem as tabelas da concorrência, só a parte Concorrência avisa (as outras seguem normais)
+    semTabelaConc = !!rcc.erro;
+    concorrentes = rcc.dados;
+    cPosts = rcp.dados;
+    cDias = rcd.dados;
     if (rp.erro) P.avisar(avisos, rp.erro + " O arquivo é o visao-geral.sql.");
     if (rd.erro) P.avisar(avisos, rd.erro + " Rode o visao-geral.sql de novo, ele ganhou uma tabela nova.");
     posts = rp.dados;
@@ -501,62 +524,294 @@
 
   /* =========================================================
      PARTE 3: A CONCORRÊNCIA
+     Os números das outras creators vêm sozinhos, pela função
+     "concorrencia" do Supabase (a "Business Discovery" da Meta):
+     seguidores, posts e, em cada post, curtidas, comentários e as
+     views dos Reels. O seu perfil é buscado do mesmo jeito, para a
+     comparação ser justa. Alcance, salvos e público delas a Meta não
+     entrega para ninguém.
+     Os vídeos que você transcreve na aba Transcrição continuam aqui
+     embaixo, para estudar os ganchos.
      ========================================================= */
+  const pct = (v) => (Math.round(v * 10) / 10).toLocaleString("pt-BR") + "%";
+  const vezes = (v) => (Math.round(v * 10) / 10).toLocaleString("pt-BR") + "×";
+  const mediaDe = (lista, campo) => {
+    const v = lista.filter((x) => x[campo] != null);
+    return v.length ? Math.round(v.reduce((s, x) => s + num(x[campo]), 0) / v.length) : null;
+  };
+  const dataHora = (iso) => (iso ? new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
+  const avatar = (c) => (c && c.foto ? `<img class="vg-avatar" src="${P.esc(c.foto)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "");
+
+  // Os números de um perfil num período, a partir dos posts guardados
+  function resumoDoPerfil(c, dias) {
+    const desde = Date.now() - dias * 86400000;
+    const todos = cPosts.filter((p) => p.usuario === c.usuario);
+    const doPeriodo = todos.filter((p) => new Date(p.postado_em).getTime() >= desde);
+    // A Meta entrega os últimos 50 posts: se até o mais antigo deles é deste período,
+    // a creator postou mais do que isso e a conta de posts fica "pelo menos"
+    const maisAntigo = todos.length ? Math.min(...todos.map((p) => new Date(p.postado_em).getTime())) : 0;
+    const cortado = todos.length >= 50 && maisAntigo >= desde;
+    const reels = doPeriodo.filter((p) => p.visualizacoes != null);
+    const views = mediaDe(reels, "visualizacoes");
+    const comCurtidas = doPeriodo.filter((p) => p.curtidas != null);
+    const engaj = c.seguidores && comCurtidas.length
+      ? comCurtidas.reduce((s, p) => s + (num(p.curtidas) + num(p.comentarios)) / c.seguidores * 100, 0) / comCurtidas.length
+      : null;
+    return {
+      c, cortado,
+      posts: doPeriodo.length,
+      porSemana: doPeriodo.length / (dias / 7),
+      reels: reels.length,
+      views,
+      viewsPorSeguidor: views != null && c.seguidores ? views / c.seguidores * 100 : null,
+      curtidas: mediaDe(comCurtidas, "curtidas"),
+      comentarios: mediaDe(doPeriodo, "comentarios"),
+      engaj
+    };
+  }
+
   function desenharRivais(alvo) {
-    if (!rivais.length) {
-      alvo.innerHTML = `<div class="cartao"><p class="vazio">
-        <b>Nenhum vídeo de outra creator ainda.</b><br>
-        Vá na aba Transcrição, cole o link de um reel de alguém que você acompanha e marque como
-        "De outra". Ele aparece aqui para você anotar os números.<br><br>
-        <span class="mudo">A API do Instagram não entrega dados de outros perfis no seu tipo de app,
-        então esses números são digitados por você. Uma vez por mês já resolve.</span></p></div>`;
-      return;
-    }
-
-    const comNumeros = rivais.filter((x) => num(x.visualizacoes) > 0);
-    const meuViews = media(posts.slice(0, 30), "visualizacoes");
-    const delasViews = media(comNumeros, "visualizacoes");
-
-    // Você entra na lista de perfis, para a comparação incluir você
-    const perfis = {};
-    rivais.forEach((x) => {
-      const p = P.arroba(x.perfil) || "sem perfil";
-      perfis[p] = perfis[p] || { perfil: p, videos: 0, views: [], seguidores: null };
-      perfis[p].videos++;
-      if (num(x.visualizacoes)) perfis[p].views.push(num(x.visualizacoes));
-      if (num(x.seguidores)) perfis[p].seguidores = num(x.seguidores);
-    });
-    const lista = Object.values(perfis).map((p) => ({
-      ...p, mediaViews: p.views.length ? Math.round(p.views.reduce((a, b) => a + b, 0) / p.views.length) : 0
-    }));
-    if (conta) lista.push({ perfil: "Você", videos: posts.length, mediaViews: meuViews, seguidores: conta.followers_count, eu: true });
-    lista.sort((a, b) => num(b.seguidores) - num(a.seguidores) || b.mediaViews - a.mediaViews);
-
+    if (conexao === null && !semTabelaConc && !buscandoConexao) carregarConexao();
     alvo.innerHTML = `
-      ${comNumeros.length >= 3 ? `
-      <div class="numeros" style="--colunas:3">
-        ${numero("Views delas", P.inteiro(delasViews), `média dos ${comNumeros.length} anotados`)}
-        ${numero("Suas views", P.inteiro(meuViews), "média dos seus 30 últimos posts")}
-        ${numero("Diferença", (delasViews && meuViews ? (delasViews > meuViews ? "+" : "") + Math.round((delasViews / meuViews - 1) * 100) + "%" : "-"), "delas em relação às suas")}
-      </div>` : `<div class="aviso-banco" role="alert">${P.icone("alerta")}<div>
-        Com menos de três vídeos anotados eu não comparo médias, porque um vídeo fora da curva
-        entortaria a conclusão inteira. Anote os números de mais alguns.</div></div>`}
+      ${blocoConexao()}
+      ${semTabelaConc ? "" : blocoPerfis()}
+      ${semTabelaConc ? "" : blocoComparacao()}
+      ${semTabelaConc ? "" : blocoTopDelas()}
+      ${semTabelaConc ? "" : blocoCrescimento()}
+      ${blocoTranscritos()}`;
+  }
 
+  /* ---------- A conexão com o Facebook ---------- */
+  function blocoConexao() {
+    if (semTabelaConc) {
+      return `<div class="aviso-banco" role="alert">${P.icone("alerta")}<div>
+        Falta criar no banco o lugar dos números das concorrentes. Rode o arquivo
+        <b>concorrencia.sql</b> no SQL Editor do Supabase.</div></div>`;
+    }
+    if (conexao === null) return `<p class="mudo pequeno" style="margin-bottom:12px">Conferindo a conexão com o Facebook...</p>`;
+    if (conexao.erro) {
+      return `<div class="aviso-banco" role="alert">${P.icone("alerta")}<div>${P.esc(conexao.erro)}</div></div>`;
+    }
+    if (conexao.conectado && !mostrarConectar) {
+      const limites = [conexao.expira, conexao.dados_expira].filter(Boolean).sort();
+      const limite = limites[0] || "";
+      const faltam = limite ? Math.ceil((new Date(limite).getTime() - Date.now()) / 86400000) : null;
+      const validade = !limite
+        ? "A conexão não vence."
+        : `A conexão vale até ${P.dataBR(limite.slice(0, 10))}${faltam !== null && faltam <= 10 ? ` ${P.pilula(faltam <= 0 ? "venceu" : P.plural(faltam, "dia", "dias"), "amarelo")}` : ""}.`;
+      return `<div class="vg-conexao">
+        ${P.icone("check", "ico-p")}
+        <span>Conectado ao Facebook pela Página <b>${P.esc(conexao.pagina || "sem nome")}</b>. ${validade}</span>
+        <button class="link-tabela pequeno" type="button" data-acao="trocar-conexao">trocar a conexão</button>
+      </div>`;
+    }
+    return `<div class="cartao bloco">
+      <div class="cartao-topo"><h2>Conectar com o Facebook</h2>
+        ${conexao.conectado ? `<button class="link-tabela pequeno" type="button" data-acao="fechar-conexao">cancelar</button>` : `<span class="mudo pequeno">só uma vez</span>`}</div>
+      <div class="cartao-corpo">
+        <p class="mudo" style="margin-bottom:12px">Para ler os perfis das outras creators, a Meta exige o login do Facebook
+        (o do Instagram só mostra o seu perfil). O seu Instagram já está ligado à Página Machado, então são só estes passos:</p>
+        <ol class="vg-passos">
+          <li>Abra o <a class="link-tabela" href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener">Explorador da Graph API</a>.</li>
+          <li>Em <b>Meta App</b>, escolha <b>Automações Alanna</b>. Em <b>Usuário ou Página</b>, escolha <b>Obter token de acesso do usuário</b>.</li>
+          <li>Em <b>Permissões</b>, acrescente estas quatro: <code>instagram_basic</code>, <code>instagram_manage_insights</code>,
+            <code>pages_show_list</code> e <code>pages_read_engagement</code>. Clique em <b>Generate Access Token</b> e autorize,
+            marcando a Página Machado e o @_alannaclara.</li>
+          <li>Clique no <b>i</b> azul ao lado do token, depois em <b>Abrir na Ferramenta de Token de Acesso</b> e, lá embaixo,
+            em <b>Estender token de acesso</b>. Copie o token novo que aparecer.</li>
+          <li>Cole aqui e clique em Conectar. Eu troco ele pelo token da sua Página, que não vence.</li>
+        </ol>
+        <div class="vg-novo" style="margin-top:14px">
+          <div class="campo" style="flex:1 1 320px">
+            <label for="vg-token">Token estendido</label>
+            <input id="vg-token" type="password" autocomplete="off" spellcheck="false" placeholder="Cole o token aqui">
+          </div>
+          <button class="botao botao-principal" type="button" id="vg-conectar">Conectar</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  /* ---------- Os perfis acompanhados ---------- */
+  function blocoPerfis() {
+    const lista = [...concorrentes].sort((a, b) => (b.eu ? 1 : 0) - (a.eu ? 1 : 0) || num(b.seguidores) - num(a.seguidores));
+    const ultima = concorrentes.map((c) => c.atualizado_em).filter(Boolean).sort().pop();
+    const conectado = conexao && conexao.conectado;
+    return `<div class="cartao bloco">
+      <div class="cartao-topo"><h2>Perfis que você acompanha</h2>
+        <div class="grupo-botoes">
+          ${ultima ? `<span class="mudo pequeno">última busca ${dataHora(ultima)}</span>` : ""}
+          <button class="botao botao-principal" type="button" id="vg-buscar-rivais"${conectado ? "" : " disabled title=\"Conecte com o Facebook primeiro\""}>${P.icone("recarregar", "ico-p")}Buscar as concorrentes</button>
+        </div>
+      </div>
+      <div class="cartao-corpo">
+        <form class="vg-novo" id="vg-novo-perfil">
+          <div class="campo" style="flex:1 1 240px">
+            <label for="vg-novo-arroba">Acompanhar outro perfil</label>
+            <input id="vg-novo-arroba" autocomplete="off" spellcheck="false" placeholder="@perfil ou o link do perfil">
+          </div>
+          <button class="botao" type="submit">${P.icone("mais", "ico-p")}Acompanhar</button>
+        </form>
+        <p class="mudo pequeno" style="margin-top:8px">Só funciona com perfil profissional (criador de conteúdo ou empresa). A cada busca eu leio os últimos 50 posts de cada um.</p>
+      </div>
+      <div class="tabela-rolagem"><table class="tabela">
+        <thead><tr><th>Perfil</th><th class="num">Seguidores</th><th class="num">Posts guardados</th><th>Última busca</th><th class="acoes"></th></tr></thead>
+        <tbody>${lista.length ? lista.map((c) => {
+          const guardados = cPosts.filter((p) => p.usuario === c.usuario).length;
+          return `<tr${c.eu ? ' style="background:var(--azul-bem-suave)"' : ""}>
+            <td><div class="vg-perfil">${avatar(c)}<div>
+              <b>@${P.esc(c.usuario)}</b>${c.eu ? ` <span class="pilula p-ciano">você</span>` : ""}
+              ${c.nome ? `<div class="mudo pequeno">${P.esc(c.nome)}</div>` : ""}
+              ${c.erro ? `<div class="vg-erro">${P.esc(c.erro)}</div>` : ""}</div></div></td>
+            <td class="num">${c.seguidores != null ? P.inteiro(c.seguidores) : `<span class="mudo">-</span>`}</td>
+            <td class="num">${guardados || `<span class="mudo">-</span>`}</td>
+            <td class="curta">${c.atualizado_em ? dataHora(c.atualizado_em) : `<span class="mudo">ainda não</span>`}</td>
+            <td class="acoes">${c.eu ? "" : `<button class="botao botao-icone" type="button" data-remover-perfil="${P.esc(c.usuario)}" aria-label="Parar de acompanhar @${P.esc(c.usuario)}" title="Parar de acompanhar">${P.icone("lixo")}</button>`}</td>
+          </tr>`;
+        }).join("") : `<tr><td colspan="5" class="vazio">Nenhum perfil ainda. Acrescente o @ de uma creator aí em cima.</td></tr>`}</tbody>
+      </table></div>
+    </div>`;
+  }
+
+  /* ---------- Você contra elas ---------- */
+  function blocoComparacao() {
+    const comDados = concorrentes.filter((c) => c.seguidores != null && cPosts.some((p) => p.usuario === c.usuario));
+    if (!comDados.length) return "";
+    const linhas = comDados.map((c) => resumoDoPerfil(c, rPeriodo))
+      .sort((a, b) => (b.c.eu ? 1 : 0) - (a.c.eu ? 1 : 0) || num(b.c.seguidores) - num(a.c.seguidores));
+    const eu = linhas.find((l) => l.c.eu);
+    const elas = linhas.filter((l) => !l.c.eu);
+    const mediaElas = (campo) => {
+      const v = elas.map((l) => l[campo]).filter((x) => x != null);
+      return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null;
+    };
+    const comparar = (rotulo, meu, delas, formatar, explicacao) => numero(rotulo,
+      meu != null ? formatar(meu) : "-",
+      `${delas != null ? `elas: ${P.esc(formatar(delas))} em média` : "sem dado delas"}${meu != null && delas ? ` · ${setaVariacao(variacao(meu, delas), true)}` : ""}<br><span class="mudo">${explicacao}</span>`);
+    const v = (x, f) => (x == null ? `<span class="mudo">-</span>` : f(x));
+
+    return `
+      ${eu && elas.length ? `<div class="numeros" style="--colunas:3">
+        ${comparar("Views por seguidor", eu.viewsPorSeguidor, mediaElas("viewsPorSeguidor"), pct, "views médias dos Reels ÷ seguidores")}
+        ${comparar("Engajamento", eu.engaj, mediaElas("engaj"), pct, "curtidas + comentários ÷ seguidores, por post")}
+        ${comparar("Posts por semana", eu.porSemana, mediaElas("porSemana"), (x) => (Math.round(x * 10) / 10).toLocaleString("pt-BR"), `nos últimos ${rPeriodo} dias`)}
+      </div>` : ""}
       <div class="cartao bloco">
-        <div class="cartao-topo"><h2>Você vs. concorrência</h2><span class="mudo pequeno">seguidores digitados por você</span></div>
+        <div class="cartao-topo"><h2>Você vs. concorrência</h2>
+          <div class="filtros" role="group" aria-label="Período da comparação">
+            ${[30, 90].map((d) => `<button class="filtro" type="button" data-rperiodo="${d}" aria-pressed="${d === rPeriodo}">${d} dias</button>`).join("")}
+          </div>
+        </div>
         <div class="tabela-rolagem"><table class="tabela">
-          <thead><tr><th>Perfil</th><th class="num">Seguidores</th><th class="num">Vídeos salvos</th><th class="num">Views médias</th></tr></thead>
-          <tbody>${lista.map((p) => `<tr${p.eu ? ' style="background:var(--azul-bem-suave)"' : ""}>
-            <td><b>${P.esc(p.perfil)}</b>${p.eu ? ` <span class="pilula p-ciano">você</span>` : ""}</td>
-            <td class="num">${p.seguidores ? P.inteiro(p.seguidores) : `<span class="mudo">anotar</span>`}</td>
-            <td class="num">${p.videos}</td>
-            <td class="num">${p.mediaViews ? P.inteiro(p.mediaViews) : `<span class="mudo">-</span>`}</td>
+          <thead><tr><th>Perfil</th><th class="num">Seguidores</th><th class="num">Posts</th><th class="num">Por semana</th>
+            <th class="num">Views médias</th><th class="num">Views ÷ seguidores</th><th class="num">Curtidas médias</th>
+            <th class="num">Coment. médios</th><th class="num">Engajamento</th></tr></thead>
+          <tbody>${linhas.map((l) => `<tr${l.c.eu ? ' style="background:var(--azul-bem-suave)"' : ""}>
+            <td><div class="vg-perfil">${avatar(l.c)}<b>@${P.esc(l.c.usuario)}</b>${l.c.eu ? ` <span class="pilula p-ciano">você</span>` : ""}</div></td>
+            <td class="num">${P.inteiro(l.c.seguidores)}</td>
+            <td class="num">${l.cortado ? "50+" : l.posts}</td>
+            <td class="num">${l.cortado ? "+" : ""}${(Math.round(l.porSemana * 10) / 10).toLocaleString("pt-BR")}</td>
+            <td class="num">${v(l.views, P.inteiro)}</td>
+            <td class="num">${v(l.viewsPorSeguidor, pct)}</td>
+            <td class="num">${v(l.curtidas, P.inteiro)}</td>
+            <td class="num">${v(l.comentarios, P.inteiro)}</td>
+            <td class="num">${v(l.engaj, pct)}</td>
           </tr>`).join("")}</tbody>
         </table></div>
-      </div>
+        <div class="cartao-corpo"><p class="mudo pequeno">Posts dos últimos ${rPeriodo} dias. As views só existem nos Reels e podem incluir
+          anúncio pago, se a creator impulsionou. "Views ÷ seguidores" é o número mais justo para comparar perfis de tamanhos
+          diferentes: diz quantas pessoas cada Reels alcança para cada 100 seguidores. Quem esconde as curtidas fica sem engajamento.</p></div>
+      </div>`;
+  }
 
+  /* ---------- Os posts que mais rodaram delas ---------- */
+  function blocoTopDelas() {
+    const elas = concorrentes.filter((c) => !c.eu && cPosts.some((p) => p.usuario === c.usuario));
+    if (!elas.length) return "";
+    if (rPerfil && !elas.some((c) => c.usuario === rPerfil)) rPerfil = "";
+    // A média de views de cada uma, com todos os Reels guardados: é a régua do "acima do normal"
+    const reguas = {};
+    elas.forEach((c) => { reguas[c.usuario] = mediaDe(cPosts.filter((p) => p.usuario === c.usuario && p.visualizacoes != null), "visualizacoes"); });
+    const desde = Date.now() - rPeriodo * 86400000;
+    const lista = cPosts
+      .filter((p) => (rPerfil ? p.usuario === rPerfil : elas.some((c) => c.usuario === p.usuario)) && new Date(p.postado_em).getTime() >= desde)
+      .sort((a, b) => num(b.visualizacoes) - num(a.visualizacoes) || num(b.curtidas) - num(a.curtidas))
+      .slice(0, 12);
+    return `<div class="cartao bloco">
+      <div class="cartao-topo"><h2>Os posts delas que mais rodaram</h2>
+        <div class="filtros" role="group" aria-label="De quem">
+          <button class="filtro" type="button" data-rperfil="" aria-pressed="${!rPerfil}">Todas</button>
+          ${elas.map((c) => `<button class="filtro" type="button" data-rperfil="${P.esc(c.usuario)}" aria-pressed="${rPerfil === c.usuario}">@${P.esc(c.usuario)}</button>`).join("")}
+        </div>
+      </div>
+      ${lista.length ? `<div class="tabela-rolagem"><table class="tabela">
+        <thead><tr><th>Perfil</th><th>Post</th><th>Formato</th><th>Data</th><th class="num">Views</th>
+          <th class="num" title="Views deste post ÷ média de views dos Reels dela">vs. o normal dela</th><th class="num">Curtidas</th><th class="num">Coment.</th><th class="acoes"></th></tr></thead>
+        <tbody>${lista.map((p) => {
+          const regua = reguas[p.usuario];
+          const fator = p.visualizacoes != null && regua ? p.visualizacoes / regua : null;
+          return `<tr>
+            <td class="curta"><b>@${P.esc(p.usuario)}</b></td>
+            <td class="corta">${P.esc(curto(p.legenda, 70) || "sem legenda")}</td>
+            <td class="curta">${p.formato ? P.pilula(p.formato, "cinza") : ""}</td>
+            <td class="curta">${p.postado_em ? P.dataBR(String(p.postado_em).slice(0, 10)) : ""}</td>
+            <td class="num">${p.visualizacoes != null ? P.inteiro(p.visualizacoes) : `<span class="mudo">-</span>`}</td>
+            <td class="num">${fator == null ? `<span class="mudo">-</span>` : `<span class="${fator >= 1.5 ? "vg-sobe" : fator < 0.7 ? "vg-desce" : ""}">${vezes(fator)}</span>`}</td>
+            <td class="num">${p.curtidas != null ? P.inteiro(p.curtidas) : `<span class="mudo">oculto</span>`}</td>
+            <td class="num">${P.inteiro(num(p.comentarios))}</td>
+            <td class="acoes">${p.permalink ? `<a class="botao botao-icone" href="${P.esc(p.permalink)}" target="_blank" rel="noopener" aria-label="Abrir o post" data-parar>${P.icone("link")}</a>` : ""}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table></div>
+      <div class="cartao-corpo"><p class="mudo pequeno">"vs. o normal dela" compara o post com a média dos Reels da própria creator:
+        2× quer dizer que rodou o dobro do que ela costuma. É ali que mora a ideia que vale estudar, não no perfil maior.
+        Para analisar o roteiro, cole o link na aba Transcrição.</p></div>`
+      : `<div class="cartao-corpo"><p class="mudo">Nenhum post nos últimos ${rPeriodo} dias. Escolha 90 dias lá em cima.</p></div>`}
+    </div>`;
+  }
+
+  /* ---------- Quem cresce mais ---------- */
+  function blocoCrescimento() {
+    const linhas = concorrentes.map((c) => {
+      const d = cDias.filter((x) => x.usuario === c.usuario && x.seguidores != null);
+      if (d.length < 2) return null;
+      const primeiro = d[0];
+      const ultimo = d[d.length - 1];
+      const ganho = num(ultimo.seguidores) - num(primeiro.seguidores);
+      return { c, primeiro, ultimo, ganho, taxa: primeiro.seguidores ? ganho / primeiro.seguidores * 100 : null };
+    }).filter(Boolean).sort((a, b) => num(b.taxa) - num(a.taxa));
+    if (!linhas.length) {
+      return concorrentes.some((c) => c.atualizado_em)
+        ? `<p class="mudo pequeno" style="margin-bottom:16px">O crescimento de seguidores de cada uma aparece a partir da segunda busca, feita em outro dia.</p>`
+        : "";
+    }
+    return `<div class="cartao bloco">
+      <div class="cartao-topo"><h2>Quem está crescendo mais</h2><span class="mudo pequeno">seguidores em cada busca</span></div>
+      <div class="tabela-rolagem"><table class="tabela">
+        <thead><tr><th>Perfil</th><th>Desde</th><th class="num">Seguidores então</th><th class="num">Agora</th><th class="num">Ganhou</th><th class="num">Crescimento</th></tr></thead>
+        <tbody>${linhas.map((l) => `<tr${l.c.eu ? ' style="background:var(--azul-bem-suave)"' : ""}>
+          <td><b>@${P.esc(l.c.usuario)}</b>${l.c.eu ? ` <span class="pilula p-ciano">você</span>` : ""}</td>
+          <td class="curta">${P.dataBR(l.primeiro.dia)}</td>
+          <td class="num">${P.inteiro(l.primeiro.seguidores)}</td>
+          <td class="num">${P.inteiro(l.ultimo.seguidores)}</td>
+          <td class="num">${l.ganho > 0 ? "+" : ""}${P.inteiro(l.ganho)}</td>
+          <td class="num">${l.taxa == null ? "-" : `<span class="${l.taxa >= 0 ? "vg-sobe" : "vg-desce"}">${l.taxa > 0 ? "+" : ""}${pct(l.taxa)}</span>`}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>
+    </div>`;
+  }
+
+  /* ---------- Os vídeos que você transcreveu ---------- */
+  function blocoTranscritos() {
+    if (!rivais.length) {
+      return `<div class="cartao"><p class="vazio"><b>Quer estudar o roteiro de algum vídeo delas?</b><br>
+        Vá na aba Transcrição, cole o link do reel e marque como "De outra". Ele aparece aqui embaixo,
+        com os ganchos que mais funcionaram.</p></div>`;
+    }
+    const comNumeros = rivais.filter((x) => num(x.visualizacoes) > 0);
+    return `
       <div class="cartao bloco">
-        <div class="cartao-topo"><h2>Os vídeos delas</h2><span class="mudo pequeno">Clique numa linha para anotar os números</span></div>
+        <div class="cartao-topo"><h2>Vídeos delas que você transcreveu</h2><span class="mudo pequeno">Clique numa linha para anotar os números</span></div>
         <div class="tabela-rolagem"><table class="tabela">
           <thead><tr><th>Perfil</th><th>Vídeo</th><th>Formato</th>
             <th class="num">Views</th><th class="num">Curtidas</th><th class="num">Coment.</th><th class="acoes"></th></tr></thead>
@@ -574,6 +829,93 @@
       </div>
 
       ${blocoGanchos(comNumeros)}`;
+  }
+
+  /* ---------- Conversa com a função "concorrencia" ---------- */
+  // Devolve { dados, erro }, com a mensagem de verdade que a função mandou
+  async function chamar(nome, corpo) {
+    try {
+      const { data, error } = await banco.functions.invoke(nome, { body: corpo });
+      if (error) {
+        const status = error.context && error.context.status;
+        let msg = "";
+        try { const j = await error.context.json(); msg = (j && (j.erro || j.message)) || ""; } catch (e) { msg = ""; }
+        if (status === 404 && !msg.startsWith("Não")) msg = `A função "${nome}" ainda não foi publicada no Supabase.`;
+        if (!msg) msg = "Sem conexão com o Supabase agora. Confira sua internet e tente de novo.";
+        return { dados: null, erro: msg };
+      }
+      if (data && data.erro) return { dados: data, erro: data.erro };
+      return { dados: data, erro: null };
+    } catch (e) {
+      return { dados: null, erro: String((e && e.message) || e) };
+    }
+  }
+
+  async function carregarConexao() {
+    buscandoConexao = true;
+    const r = await chamar("concorrencia", { acao: "estado" });
+    conexao = r.erro ? { erro: r.erro } : r.dados;
+    buscandoConexao = false;
+    if (atual === "rivais") desenhar();
+  }
+
+  async function conectar(botao) {
+    const campo = P.$("#vg-token", secao);
+    const token = (campo.value || "").trim();
+    if (!token) { campo.focus(); return P.toast("Cole o token estendido no campo.", "erro"); }
+    botao.disabled = true;
+    botao.textContent = "Conectando...";
+    const r = await chamar("concorrencia", { acao: "conectar", token });
+    botao.disabled = false;
+    botao.textContent = "Conectar";
+    if (r.erro) return P.toast(r.erro, "erro");
+    conexao = r.dados;
+    mostrarConectar = false;
+    P.toast("Conectado! Agora vou buscar as concorrentes.");
+    await carregar();
+    const b = P.$("#vg-buscar-rivais", secao);
+    if (b) await buscarRivais(b);
+  }
+
+  async function buscarRivais(botao) {
+    botao.disabled = true;
+    const antes = botao.innerHTML;
+    botao.innerHTML = "Buscando, leva uns segundos...";
+    const r = await chamar("concorrencia", { acao: "atualizar" });
+    if (r.erro) {
+      P.toast(r.erro, "erro");
+    } else {
+      const d = r.dados || {};
+      P.toast(`${P.plural(d.certos || 0, "perfil atualizado", "perfis atualizados")}, ${P.plural(d.posts || 0, "post lido", "posts lidos")}.`);
+      if (d.erros && d.erros.length) P.toast(`Não consegui ler ${d.erros.map((x) => "@" + x.usuario).join(", ")}. O motivo aparece na lista.`, "erro");
+    }
+    await carregar();
+    const b = P.$("#vg-buscar-rivais", secao);
+    if (b) { b.disabled = !(conexao && conexao.conectado); }
+    else { botao.disabled = false; botao.innerHTML = antes; }
+  }
+
+  async function acompanhar(form) {
+    const campo = P.$("#vg-novo-arroba", form);
+    const usuario = (P.arroba(campo.value) || "").replace(/^@/, "").toLowerCase();
+    if (!/^[a-z0-9._]{1,30}$/.test(usuario)) { campo.focus(); return P.toast("Escreva o @ do perfil, por exemplo @fulana.", "erro"); }
+    const ja = concorrentes.find((c) => c.usuario === usuario);
+    if (ja) return P.toast(`@${usuario} já está na lista.`);
+    const { error } = await banco.from("concorrentes").insert({ usuario });
+    if (error) return P.toast(P.explicarErro(error, "concorrentes"), "erro");
+    campo.value = "";
+    P.toast(`@${usuario} entrou na lista.`);
+    await carregar();
+    const b = P.$("#vg-buscar-rivais", secao);
+    if (b && conexao && conexao.conectado) await buscarRivais(b);
+  }
+
+  async function pararDeAcompanhar(usuario) {
+    if (!confirm(`Parar de acompanhar @${usuario}? Os posts guardados dela saem do painel.`)) return;
+    const { error } = await banco.from("concorrentes").delete().eq("usuario", usuario);
+    if (error) return P.toast(P.explicarErro(error, "concorrentes"), "erro");
+    P.toast(`@${usuario} saiu da lista.`);
+    await carregar();
   }
 
   function blocoGanchos(lista) {
@@ -608,6 +950,18 @@
       desenhar();
       return;
     }
+    const rp = e.target.closest("[data-rperiodo]");
+    if (rp) { rPeriodo = Number(rp.dataset.rperiodo); desenhar(); return; }
+    const rf = e.target.closest("[data-rperfil]");
+    if (rf) { rPerfil = rf.dataset.rperfil; desenhar(); return; }
+    if (e.target.closest("#vg-buscar-rivais")) return buscarRivais(e.target.closest("#vg-buscar-rivais"));
+    if (e.target.closest("#vg-conectar")) return conectar(e.target.closest("#vg-conectar"));
+    const rm = e.target.closest("[data-remover-perfil]");
+    if (rm) return pararDeAcompanhar(rm.dataset.removerPerfil);
+    const ac = e.target.closest("[data-acao]");
+    if (ac && ac.dataset.acao === "trocar-conexao") { mostrarConectar = true; desenhar(); return; }
+    if (ac && ac.dataset.acao === "fechar-conexao") { mostrarConectar = false; desenhar(); return; }
+
     const linha = e.target.closest("[data-rival]");
     if (linha) abrirRival(rivais.find((x) => String(x.id) === linha.dataset.rival));
   }
@@ -616,14 +970,24 @@
     botao.disabled = true;
     const antes = botao.innerHTML;
     botao.innerHTML = "Buscando no Instagram...";
-    try {
-      const { data, error } = await banco.functions.invoke("instagram", { body: { acao: "sincronizar" } });
-      if (error) throw new Error(error.message || "erro");
-      if (data && data.erro) throw new Error(data.erro);
-      P.toast(`${P.plural(data.gravados, "post atualizado", "posts atualizados")} e ${P.plural(data.dias || 0, "dia", "dias")} de histórico.`);
+    const r = await chamar("instagram", { acao: "sincronizar" });
+    if (r.erro) {
+      // Mostra o que o Instagram respondeu de verdade, e o caminho quando é o token
+      const token = /access token|session has expired|token/i.test(r.erro);
+      P.toast(token
+        ? "O token do Instagram venceu. Gere outro na Meta (app Automações Alanna > API do Instagram > Gerar token) e troque o IG_TOKEN no Supabase."
+        : "Não consegui buscar agora. O Instagram respondeu: " + r.erro, "erro");
+    } else {
+      const data = r.dados || {};
+      P.toast(`${P.plural(data.gravados || 0, "post atualizado", "posts atualizados")} e ${P.plural(data.dias || 0, "dia", "dias")} de histórico.`);
+      // Aproveita o clique e busca as concorrentes também, se a conexão estiver feita
+      if (conexao === null) await carregarConexao();
+      if (conexao && conexao.conectado) {
+        botao.innerHTML = "Buscando as concorrentes...";
+        const rc = await chamar("concorrencia", { acao: "atualizar" });
+        if (rc.erro) P.toast("As concorrentes não vieram: " + rc.erro, "erro");
+      }
       await carregar();
-    } catch (erro) {
-      P.toast("Não consegui buscar agora. Se o token do Instagram venceu, gere outro na Meta e troque o IG_TOKEN no Supabase.", "erro");
     }
     botao.disabled = false;
     botao.innerHTML = antes;
@@ -673,6 +1037,19 @@
     if (comTexto.length) {
       const r = [...comTexto].sort((a, b) => num(b.visualizacoes) - num(a.visualizacoes)).slice(0, 6);
       texto += `\n\nROTEIROS DE OUTRAS CREATORS QUE EU ACOMPANHO:\n${r.map((x) => `--- ${P.arroba(x.perfil) || "creator"} · ${num(x.visualizacoes)} views\n${curto(x.transcricao, 900)}`).join("\n\n")}`;
+    }
+    // Os posts das concorrentes que mais rodaram acima do normal de cada uma
+    const elas = concorrentes.filter((c) => !c.eu);
+    const blocos = elas.map((c) => {
+      const reels = cPosts.filter((p) => p.usuario === c.usuario && p.visualizacoes != null);
+      if (reels.length < 3) return "";
+      const regua = reels.reduce((s, p) => s + num(p.visualizacoes), 0) / reels.length;
+      const top = [...reels].sort((a, b) => num(b.visualizacoes) - num(a.visualizacoes)).slice(0, 3);
+      return `--- @${c.usuario} · ${num(c.seguidores)} seguidores · média de ${Math.round(regua)} views por Reels\n` +
+        top.map((p) => `- ${num(p.visualizacoes)} views (${(Math.round(num(p.visualizacoes) / regua * 10) / 10)}x a média dela), ${num(p.curtidas)} curtidas, ${num(p.comentarios)} comentários\n  legenda: "${curto(p.legenda, 200)}"`).join("\n");
+    }).filter(Boolean);
+    if (blocos.length) {
+      texto += `\n\nOS REELS QUE MAIS RODARAM NAS CREATORS QUE EU ACOMPANHO (comparados com a média de cada uma):\n${blocos.join("\n\n")}`;
     }
     try {
       await navigator.clipboard.writeText(texto);

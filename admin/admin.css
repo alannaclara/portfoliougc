@@ -574,6 +574,17 @@ tr.deslizando:hover{background:transparent}
 .vg-sobe{color:var(--verde);font-weight:600}
 .vg-desce{color:var(--vermelho);font-weight:600}
 
+/* Concorrência automática */
+.vg-conexao{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:16px;padding:10px 14px;border:1px solid rgba(29,101,50,.25);border-radius:var(--raio-sm);background:var(--verde-fundo);font-size:13px}
+.vg-conexao>.ico{color:var(--verde);flex:none}
+.vg-conexao button{margin-left:auto}
+.vg-passos{margin:0;padding-left:20px;display:grid;gap:8px;font-size:13.5px;line-height:1.55}
+.vg-passos code{padding:1px 5px;border-radius:5px;background:var(--azul-bem-suave);font-size:12.5px;white-space:nowrap}
+.vg-novo{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}
+.vg-perfil{display:flex;align-items:center;gap:10px;min-width:0}
+.vg-avatar{width:30px;height:30px;flex:none;border-radius:50%;object-fit:cover;border:1px solid var(--linha)}
+.vg-erro{margin-top:3px;font-size:11.5px;line-height:1.4;color:var(--vermelho);max-width:46ch;white-space:normal}
+
 @media (max-width:860px){
   .vg-par{grid-template-columns:minmax(0,1fr)}
   .vg-grafico{height:120px}
