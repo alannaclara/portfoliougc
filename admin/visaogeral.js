@@ -539,6 +539,13 @@
     const v = lista.filter((x) => x[campo] != null);
     return v.length ? Math.round(v.reduce((s, x) => s + num(x[campo]), 0) / v.length) : null;
   };
+  // O Reels típico: a mediana não se deixa levar por um viral isolado
+  const medianaViews = (lista) => {
+    const v = lista.map((x) => num(x.visualizacoes)).sort((a, b) => a - b);
+    if (!v.length) return null;
+    const meio = Math.floor(v.length / 2);
+    return v.length % 2 ? v[meio] : (v[meio - 1] + v[meio]) / 2;
+  };
   const dataHora = (iso) => (iso ? new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "");
   const avatar = (c) => (c && c.foto ? `<img class="vg-avatar" src="${P.esc(c.foto)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "");
 
@@ -730,13 +737,15 @@
     const elas = concorrentes.filter((c) => !c.eu && cPosts.some((p) => p.usuario === c.usuario));
     if (!elas.length) return "";
     if (rPerfil && !elas.some((c) => c.usuario === rPerfil)) rPerfil = "";
-    // A média de views de cada uma, com todos os Reels guardados: é a régua do "acima do normal"
+    // O Reels típico de cada uma (mediana dos guardados): é a régua do "acima do normal"
     const reguas = {};
-    elas.forEach((c) => { reguas[c.usuario] = mediaDe(cPosts.filter((p) => p.usuario === c.usuario && p.visualizacoes != null), "visualizacoes"); });
+    elas.forEach((c) => { reguas[c.usuario] = medianaViews(cPosts.filter((p) => p.usuario === c.usuario && p.visualizacoes != null)); });
+    const fatorDe = (p) => (p.visualizacoes != null && reguas[p.usuario] ? p.visualizacoes / reguas[p.usuario] : null);
     const desde = Date.now() - rPeriodo * 86400000;
+    // Ordena pelo quanto rodou acima do normal da própria creator, para o perfil maior não tomar a lista
     const lista = cPosts
       .filter((p) => (rPerfil ? p.usuario === rPerfil : elas.some((c) => c.usuario === p.usuario)) && new Date(p.postado_em).getTime() >= desde)
-      .sort((a, b) => num(b.visualizacoes) - num(a.visualizacoes) || num(b.curtidas) - num(a.curtidas))
+      .sort((a, b) => num(fatorDe(b)) - num(fatorDe(a)) || num(b.visualizacoes) - num(a.visualizacoes))
       .slice(0, 12);
     return `<div class="cartao bloco">
       <div class="cartao-topo"><h2>Os posts delas que mais rodaram</h2>
@@ -747,10 +756,9 @@
       </div>
       ${lista.length ? `<div class="tabela-rolagem"><table class="tabela">
         <thead><tr><th>Perfil</th><th>Post</th><th>Formato</th><th>Data</th><th class="num">Views</th>
-          <th class="num" title="Views deste post ÷ média de views dos Reels dela">vs. o normal dela</th><th class="num">Curtidas</th><th class="num">Coment.</th><th class="acoes"></th></tr></thead>
+          <th class="num" title="Views deste post ÷ views do Reels típico dela">vs. o normal dela</th><th class="num">Curtidas</th><th class="num">Coment.</th><th class="acoes"></th></tr></thead>
         <tbody>${lista.map((p) => {
-          const regua = reguas[p.usuario];
-          const fator = p.visualizacoes != null && regua ? p.visualizacoes / regua : null;
+          const fator = fatorDe(p);
           return `<tr>
             <td class="curta"><b>@${P.esc(p.usuario)}</b></td>
             <td class="corta">${P.esc(curto(p.legenda, 70) || "sem legenda")}</td>
@@ -764,8 +772,8 @@
           </tr>`;
         }).join("")}</tbody>
       </table></div>
-      <div class="cartao-corpo"><p class="mudo pequeno">"vs. o normal dela" compara o post com a média dos Reels da própria creator:
-        2× quer dizer que rodou o dobro do que ela costuma. É ali que mora a ideia que vale estudar, não no perfil maior.
+      <div class="cartao-corpo"><p class="mudo pequeno">"vs. o normal dela" compara o post com o Reels típico da própria creator (a mediana, que um
+        viral isolado não distorce): 2× quer dizer que rodou o dobro do que ela costuma. A lista vem nessa ordem. É ali que mora a ideia que vale estudar, não no perfil maior.
         Para analisar o roteiro, cole o link na aba Transcrição.</p></div>`
       : `<div class="cartao-corpo"><p class="mudo">Nenhum post nos últimos ${rPeriodo} dias. Escolha 90 dias lá em cima.</p></div>`}
     </div>`;
@@ -1044,13 +1052,13 @@
     const blocos = elas.map((c) => {
       const reels = cPosts.filter((p) => p.usuario === c.usuario && p.visualizacoes != null);
       if (reels.length < 3) return "";
-      const regua = reels.reduce((s, p) => s + num(p.visualizacoes), 0) / reels.length;
+      const regua = medianaViews(reels) || 1;
       const top = [...reels].sort((a, b) => num(b.visualizacoes) - num(a.visualizacoes)).slice(0, 3);
-      return `--- @${c.usuario} · ${num(c.seguidores)} seguidores · média de ${Math.round(regua)} views por Reels\n` +
-        top.map((p) => `- ${num(p.visualizacoes)} views (${(Math.round(num(p.visualizacoes) / regua * 10) / 10)}x a média dela), ${num(p.curtidas)} curtidas, ${num(p.comentarios)} comentários\n  legenda: "${curto(p.legenda, 200)}"`).join("\n");
+      return `--- @${c.usuario} · ${num(c.seguidores)} seguidores · Reels típico (mediana) com ${Math.round(regua)} views\n` +
+        top.map((p) => `- ${num(p.visualizacoes)} views (${(Math.round(num(p.visualizacoes) / regua * 10) / 10)}x o normal dela), ${num(p.curtidas)} curtidas, ${num(p.comentarios)} comentários\n  legenda: "${curto(p.legenda, 200)}"`).join("\n");
     }).filter(Boolean);
     if (blocos.length) {
-      texto += `\n\nOS REELS QUE MAIS RODARAM NAS CREATORS QUE EU ACOMPANHO (comparados com a média de cada uma):\n${blocos.join("\n\n")}`;
+      texto += `\n\nOS REELS QUE MAIS RODARAM NAS CREATORS QUE EU ACOMPANHO (comparados com o Reels típico de cada uma):\n${blocos.join("\n\n")}`;
     }
     try {
       await navigator.clipboard.writeText(texto);
