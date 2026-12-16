@@ -614,9 +614,10 @@
         <ol class="vg-passos">
           <li>Abra o <a class="link-tabela" href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener">Explorador da Graph API</a>.</li>
           <li>Em <b>Meta App</b>, escolha <b>Automações Alanna</b>. Em <b>Usuário ou Página</b>, escolha <b>Obter token de acesso do usuário</b>.</li>
-          <li>Em <b>Permissões</b>, acrescente estas quatro: <code>instagram_basic</code>, <code>instagram_manage_insights</code>,
-            <code>pages_show_list</code> e <code>pages_read_engagement</code>. Clique em <b>Generate Access Token</b> e autorize,
-            marcando a Página Machado e o @_alannaclara.</li>
+          <li>Em <b>Permissões</b>, acrescente estas cinco: <code>instagram_basic</code>, <code>instagram_manage_insights</code>,
+            <code>pages_show_list</code>, <code>pages_read_engagement</code> e <code>business_management</code> (esta última porque a
+            Página Machado fica no seu portfólio empresarial). Clique em <b>Generate Access Token</b> e autorize,
+            marcando o portfólio Laniss Machado, a Página Machado e o @_alannaclara.</li>
           <li>Clique no <b>i</b> azul ao lado do token, depois em <b>Abrir na Ferramenta de Token de Acesso</b> e, lá embaixo,
             em <b>Estender token de acesso</b>. Copie o token novo que aparecer.</li>
           <li>Cole aqui e clique em Conectar. Eu troco ele pelo token da sua Página, que não vence.</li>
