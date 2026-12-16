@@ -583,6 +583,10 @@ tr.deslizando:hover{background:transparent}
 .vg-novo{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}
 .vg-perfil{display:flex;align-items:center;gap:10px;min-width:0}
 .vg-avatar{width:30px;height:30px;flex:none;border-radius:50%;object-fit:cover;border:1px solid var(--linha)}
+.vg-auto{display:flex;align-items:center;gap:6px;margin-top:6px}
+.vg-auto .ico{flex:none;color:var(--verde)}
+.vg-auto-erro{color:var(--vermelho)}
+.vg-auto-erro .ico{color:var(--vermelho)}
 .vg-erro{margin-top:3px;font-size:11.5px;line-height:1.4;color:var(--vermelho);max-width:46ch;white-space:normal}
 
 @media (max-width:860px){

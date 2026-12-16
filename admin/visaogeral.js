@@ -31,6 +31,7 @@
   let posts = [];
   let dias = [];
   let conta = null;
+  let auto = null;             // o resultado da última atualização automática (todo dia às 6h)
   let rivais = [];
   let concorrentes = [];       // os perfis acompanhados (o seu também, com eu = true)
   let cPosts = [];             // os posts deles, com views, curtidas e comentários
@@ -124,7 +125,7 @@
     const [rp, rd, rc, rt, rcc, rcp, rcd] = await Promise.all([
       P.lerSeguro("instagram_posts", (q) => q.order("postado_em", { ascending: false })),
       P.lerSeguro("instagram_dias", (q) => q.order("dia", { ascending: true })),
-      P.lerSeguro("configuracoes", (q) => q.eq("chave", "instagram_conta")),
+      P.lerSeguro("configuracoes", (q) => q.in("chave", ["instagram_conta", "atualizacao_automatica"])),
       P.lerSeguro("transcricoes", (q) => q.eq("de_quem", "outra").order("created_at", { ascending: false })),
       P.lerSeguro("concorrentes", (q) => q.order("criado_em", { ascending: true })),
       P.lerSeguro("concorrentes_posts", (q) => q.order("postado_em", { ascending: false }).limit(5000)),
@@ -140,8 +141,12 @@
     posts = rp.dados;
     dias = rd.dados;
     rivais = rt.dados;
-    conta = null;
-    try { if (rc.dados[0]) conta = JSON.parse(rc.dados[0].valor); } catch (e) { conta = null; }
+    const config = (chave) => {
+      const linha = rc.dados.find((x) => x.chave === chave);
+      try { return linha ? JSON.parse(linha.valor) : null; } catch (e) { return null; }
+    };
+    conta = config("instagram_conta");
+    auto = config("atualizacao_automatica");
     desenhar();
   }
 
@@ -192,9 +197,28 @@
         </div>
         <p class="mudo pequeno">${P.plural(dias.length, "dia guardado", "dias guardados")} até agora.
           O Instagram só entrega 30 dias, então a série cresce a cada vez que você atualiza.</p>
+        ${linhaAutomatica("instagram")}
       </div>
 
       ${blocoPostos("Os que mais funcionaram nos últimos 90 dias", ultimosDias(90).sort((a, b) => num(b.visualizacoes) - num(a.visualizacoes)).slice(0, 5))}`;
+  }
+
+  // Uma linha dizendo se a atualização automática de todo dia deu certo
+  function linhaAutomatica(parte) {
+    if (!auto || !auto.quando) {
+      return `<p class="mudo pequeno vg-auto">Atualiza sozinho todo dia às 6h. A primeira vez ainda não rodou.</p>`;
+    }
+    const quando = dataHora(auto.quando);
+    const r = auto[parte] || {};
+    if (r.ok) {
+      const extra = parte === "concorrencia" && r.erros ? ` (${P.plural(r.erros, "perfil não veio", "perfis não vieram")})` : "";
+      return `<p class="mudo pequeno vg-auto">${P.icone("check", "ico-p")} Atualiza sozinho todo dia às 6h. Última vez: ${quando}, deu certo${extra}.</p>`;
+    }
+    const erro = String(r.erro || "erro desconhecido");
+    const dica = parte === "instagram" && /token|session|expired/i.test(erro)
+      ? " O token do Instagram venceu: gere outro na Meta e troque o IG_TOKEN no Supabase."
+      : "";
+    return `<p class="pequeno vg-auto vg-auto-erro">${P.icone("alerta", "ico-p")} A atualização automática de ${quando} não conseguiu: ${P.esc(erro)}.${dica}</p>`;
   }
 
   function ultimosDias(n) {
@@ -661,6 +685,7 @@
           <button class="botao" type="submit">${P.icone("mais", "ico-p")}Acompanhar</button>
         </form>
         <p class="mudo pequeno" style="margin-top:8px">Só funciona com perfil profissional (criador de conteúdo ou empresa). A cada busca eu leio os últimos 50 posts de cada um.</p>
+        ${linhaAutomatica("concorrencia")}
       </div>
       <div class="tabela-rolagem"><table class="tabela">
         <thead><tr><th>Perfil</th><th class="num">Seguidores</th><th class="num">Posts guardados</th><th>Última busca</th><th class="acoes"></th></tr></thead>
